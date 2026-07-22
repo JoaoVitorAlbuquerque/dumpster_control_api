@@ -6,10 +6,10 @@ import { Queue } from 'bullmq';
 export class GeocodeQueue {
   constructor(@InjectQueue('geocode') private readonly queue: Queue) {}
 
-  enqueue(requestId: string, address: string) {
+  enqueue(requestId: string, address: string, tenantId: string) {
     return this.queue.add(
       'geocode-request',
-      { requestId, address },
+      { requestId, address, tenantId },
       { attempts: 5, backoff: { type: 'exponential', delay: 2000 } },
     );
   }

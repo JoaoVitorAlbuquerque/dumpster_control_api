@@ -1,9 +1,11 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
-import { RequestsRepository } from 'src/shared/database/repositories/requests.repositories';
-import { MapboxService } from 'src/shared/mapbox/mapbox.service';
-import { CityGeoService } from 'src/shared/geo/city-geo.service';
 import { endOfYear, startOfYear } from 'date-fns';
+import { PrismaService } from 'src/shared/database/prisma.service';
+import { RequestsRepository } from 'src/shared/database/repositories/requests.repositories';
+import { CityGeoService } from 'src/shared/geo/city-geo.service';
+import { MapboxService } from 'src/shared/mapbox/mapbox.service';
+import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
 import { MailQueue } from './mail.queue';
 
 @Processor('geocode')
@@ -13,16 +15,31 @@ export class GeocodeProcessor extends WorkerHost {
     private readonly mapbox: MapboxService,
     private readonly cityGeo: CityGeoService,
     private mailQueue: MailQueue,
+    private readonly prisma: PrismaService,
+    private readonly tenantContext: TenantContextService,
   ) {
     super();
   }
 
-  async process(job: Job<{ requestId: string; address: string }>) {
-    const { requestId, address } = job.data;
+  async process(
+    job: Job<{ requestId: string; address: string; tenantId: string }>,
+  ) {
+    const { tenantId } = job.data;
+
+    // Jobs carry their tenant explicitly; run the work inside that tenant's
+    // context so repository writes are correctly scoped.
+    return this.tenantContext.run({ tenantId }, () => this.handle(job));
+  }
+
+  private async handle(
+    job: Job<{ requestId: string; address: string; tenantId: string }>,
+  ) {
+    const { requestId, address, tenantId } = job.data;
 
     try {
       const geo = await this.mapbox.geocode(address);
-      const insideCity = this.cityGeo.isInsideCity(geo.lng, geo.lat);
+      const polygons = await this.resolveTenantPolygons(tenantId);
+      const insideCity = this.cityGeo.isInsideCity(geo.lng, geo.lat, polygons);
 
       const updatedRequest = await this.requestsRepo.update({
         where: { id: requestId },
@@ -64,6 +81,22 @@ export class GeocodeProcessor extends WorkerHost {
       });
       throw e;
     }
+  }
+
+  /** Loads the tenant's city boundary from its config, falling back to the default. */
+  private async resolveTenantPolygons(
+    tenantId: string,
+  ): Promise<any[] | undefined> {
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { config: true },
+    });
+
+    const cityGeoJson = (tenant?.config as any)?.cityGeoJson;
+
+    return cityGeoJson
+      ? CityGeoService.extractPolygons(cityGeoJson)
+      : undefined;
   }
 
   private async checkAbuseAndAlert(cpf: string, addressFormatted: string) {

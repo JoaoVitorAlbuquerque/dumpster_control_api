@@ -8,14 +8,14 @@ export class AuditLogsRepository {
   constructor(private readonly prismaService: PrismaService) {}
 
   create(createDto: Prisma.AuditLogCreateArgs) {
-    return this.prismaService.auditLog.create(createDto);
+    return this.prismaService.client.auditLog.create(createDto);
   }
 
   findMany(findManyDto: Prisma.AuditLogFindManyArgs) {
-    return this.prismaService.auditLog.findMany(findManyDto);
+    return this.prismaService.client.auditLog.findMany(findManyDto);
   }
 
   delete(deleteDto: Prisma.AuditLogDeleteArgs) {
-    return this.prismaService.auditLog.delete(deleteDto);
+    return this.prismaService.client.auditLog.delete(deleteDto);
   }
 }

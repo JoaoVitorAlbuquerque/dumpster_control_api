@@ -7,8 +7,10 @@ import {
   Patch,
   Req,
 } from '@nestjs/common';
+import { Role } from '@prisma/client';
 import { AccountsService } from './accounts.service';
 import { ActiveUserId } from 'src/shared/decorators/ActiveUserId';
+import { Roles } from 'src/shared/decorators/Roles';
 import { UpdateAccountDto } from './dto/update-account.dto';
 
 @Controller('accounts')
@@ -20,6 +22,7 @@ export class AccountsController {
     return this.accountsService.getUserById(userId);
   }
 
+  @Roles(Role.ADMIN, Role.OPERATOR)
   @Patch(':accountId')
   update(
     @ActiveUserId() userId: string,

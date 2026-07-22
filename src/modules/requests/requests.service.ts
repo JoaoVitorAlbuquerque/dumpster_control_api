@@ -1,5 +1,9 @@
 import { customAlphabet } from 'nanoid';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { startOfYear, endOfYear } from 'date-fns';
 import * as PDFDocument from 'pdfkit';
@@ -10,11 +14,11 @@ import { Response } from 'express';
 import { CreateRequestDto } from './dto/create-request.dto';
 import { UpdateRequestDto } from './dto/update-request.dto';
 import { RequestsRepository } from 'src/shared/database/repositories/requests.repositories';
-import { ValidateUserRoleService } from './validate-user-role.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { GeocodeQueue } from 'src/queues/geocode.queue';
 import { Status } from './entities/Status';
 import { PrismaService } from 'src/shared/database/prisma.service';
+import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
 import { MailQueue } from 'src/queues/mail.queue';
 import { getActivityRules } from 'src/shared/utils/get-activity-rules';
 import { AbuseReportResult } from './types/requests.types';
@@ -23,11 +27,11 @@ import { AbuseReportResult } from './types/requests.types';
 export class RequestsService {
   constructor(
     private readonly requestsRepo: RequestsRepository,
-    private readonly validateUserRoleService: ValidateUserRoleService,
     private readonly auditLogsService: AuditLogsService,
     private readonly geocodeQueue: GeocodeQueue,
     private mailQueue: MailQueue,
     private readonly prismaService: PrismaService,
+    private readonly tenantContext: TenantContextService,
   ) {}
 
   async create(userId: string, createRequestDto: CreateRequestDto, req?: any) {
@@ -35,6 +39,7 @@ export class RequestsService {
 
     const request = await this.requestsRepo.create({
       data: {
+        tenantId: this.tenantContext.tenantId,
         accountId: userId,
         protocol,
         ...createRequestDto,
@@ -58,7 +63,11 @@ export class RequestsService {
     });
 
     // enfileira geocode
-    await this.geocodeQueue.enqueue(request.id, request.address);
+    await this.geocodeQueue.enqueue(
+      request.id,
+      request.address,
+      request.tenantId,
+    );
 
     if (request.email) {
       const rules = getActivityRules(request.activity);
@@ -89,6 +98,7 @@ export class RequestsService {
 
     const request = await this.requestsRepo.create({
       data: {
+        tenantId: this.tenantContext.tenantId,
         protocol,
         ...createRequestDto,
 
@@ -110,10 +120,16 @@ export class RequestsService {
       after: request,
     });
 
-    await this.geocodeQueue.enqueue(request.id, request.address);
+    await this.geocodeQueue.enqueue(
+      request.id,
+      request.address,
+      request.tenantId,
+    );
 
     if (request.email) {
       const rules = getActivityRules(request.activity);
+
+      // console.log('Enviando email de nova solicitação para: ', request.email);
 
       await this.mailQueue.sendNewRequestEmail({
         to: request.email,
@@ -147,8 +163,6 @@ export class RequestsService {
       limit: number;
     },
   ) {
-    await this.validateUserRoleService.validate(accountId);
-
     const start = filters.startDate ? new Date(filters.startDate) : undefined;
 
     const end = filters.endDate ? new Date(filters.endDate) : undefined;
@@ -201,7 +215,7 @@ export class RequestsService {
   }
 
   async findByProtocol(protocolCode: string) {
-    const request = await this.requestsRepo.findUnique({
+    const request = await this.requestsRepo.findFirst({
       where: { protocol: protocolCode, isActive: true },
     });
 
@@ -275,6 +289,10 @@ export class RequestsService {
     const start = filters.startDate ? new Date(filters.startDate) : undefined;
     const end = filters.endDate ? new Date(filters.endDate) : undefined;
 
+    // Raw queries below are not intercepted by the tenant-scope extension,
+    // so the tenant must be applied manually.
+    const tenantId = this.tenantContext.tenantId;
+
     const where: any = {
       isActive: true,
       ...(start || end
@@ -290,17 +308,17 @@ export class RequestsService {
     // Summary
     const [total, byStatus, byPriority, byActivity] = await Promise.all([
       this.requestsRepo.count({ where }),
-      this.prismaService.request.groupBy({
+      this.prismaService.client.request.groupBy({
         by: ['status'],
         where,
         _count: { _all: true },
       }),
-      this.prismaService.request.groupBy({
+      this.prismaService.client.request.groupBy({
         by: ['priority'],
         where,
         _count: { _all: true },
       }),
-      this.prismaService.request.groupBy({
+      this.prismaService.client.request.groupBy({
         by: ['activity'],
         where,
         _count: { _all: true },
@@ -344,6 +362,7 @@ export class RequestsService {
         COUNT(*) FILTER (WHERE "status" = 'DELIVERED')::int AS "delivered"
       FROM "requests"
       WHERE "is_active" = true
+      AND "tenant_id" = ${tenantId}::uuid
       ${start ? Prisma.sql`AND "created_at" >= ${start}` : Prisma.empty}
       ${end ? Prisma.sql`AND "created_at" < ${end}` : Prisma.empty}
       GROUP BY 1
@@ -362,6 +381,7 @@ export class RequestsService {
         AVG(EXTRACT(EPOCH FROM ("completion_date" - "order_date")) / 3600.0) AS "avg_to_complete_hours"
       FROM "requests"
       WHERE "is_active" = true
+        AND "tenant_id" = ${tenantId}::uuid
         AND "order_date" IS NOT NULL
         ${start ? Prisma.sql`AND "created_at" >= ${start}` : Prisma.empty}
         ${end ? Prisma.sql`AND "created_at" < ${end}` : Prisma.empty}
@@ -395,7 +415,7 @@ export class RequestsService {
     const ignoredStatuses = ['CANCELLED', 'UNDER_REVIEW'];
 
     // Agrupamentos
-    const suspiciousCPFs = await this.prismaService.request.groupBy({
+    const suspiciousCPFs = await this.prismaService.client.request.groupBy({
       by: ['cpf'],
       where: {
         orderDate: { gte: start, lte: end },
@@ -405,7 +425,7 @@ export class RequestsService {
       having: { cpf: { _count: { gt: 6 } } },
     });
 
-    const suspiciousAddresses = await this.prismaService.request.groupBy({
+    const suspiciousAddresses = await this.prismaService.client.request.groupBy({
       by: ['addressFormatted'],
       where: {
         orderDate: { gte: start, lte: end },
@@ -484,8 +504,6 @@ export class RequestsService {
 
   // Novo método para buscar por IDs
   async findManyByIds(accountId: string, ids: string[]) {
-    await this.validateUserRoleService.validate(accountId);
-
     return this.requestsRepo.findMany({
       where: {
         id: { in: ids },
@@ -722,14 +740,38 @@ export class RequestsService {
     doc.end();
   }
 
+  async aproveRequest(accountId: string, requestId: string) {
+    const request = await this.requestsRepo.findUnique({
+      where: { id: requestId, isActive: true },
+    });
+
+    if (!request) {
+      throw new NotFoundException('Solicitação não encontrada');
+    }
+
+    if (request.status === 'CANCELLED') {
+      throw new BadRequestException(
+        'Não é possível aprovar uma solicitação que foi cancelada',
+      );
+    }
+
+    if (request.status === 'APPROVED') {
+      throw new BadRequestException('Solicitação já está aprovada');
+    }
+
+    // return this.requestsRepo.updateStatus(requestId, Status.APPROVED);
+    return this.requestsRepo.update({
+      where: { id: requestId, isActive: true },
+      data: { status: 'APPROVED', updatedAt: new Date() },
+    });
+  }
+
   async update(
     accountId: string,
     requestId: string,
     updateRequestDto: UpdateRequestDto,
     req?: any,
   ) {
-    await this.validateUserRoleService.validate(accountId);
-
     const before = await this.requestsRepo.findUnique({
       where: { id: requestId, isActive: true },
     });
@@ -765,8 +807,6 @@ export class RequestsService {
   }
 
   async softDelete(accountId: string, requestId: string, req?: any) {
-    await this.validateUserRoleService.validate(accountId);
-
     const before = await this.requestsRepo.findUnique({
       where: { id: requestId, isActive: true },
     });

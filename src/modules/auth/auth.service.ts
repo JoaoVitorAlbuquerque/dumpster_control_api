@@ -1,25 +1,28 @@
 import { randomUUID } from 'node:crypto';
 
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { Role } from '@prisma/client';
 
-import Redis from 'ioredis';
 import { compare, hash } from 'bcryptjs';
+import Redis from 'ioredis';
 
-import { AccountsRepository } from 'src/shared/database/repositories/accounts.repositories';
-import { SignupDto } from './dto/sign-up.dto';
-import { SigninDto } from './dto/sign-in.dto';
 import { MailQueue } from 'src/queues/mail.queue';
-// import { env } from 'src/shared/config/env';
+import { env } from 'src/shared/config/env';
+import { AccountsRepository } from 'src/shared/database/repositories/accounts.repositories';
+import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
+import { SigninDto } from './dto/sign-in.dto';
+import { SignupDto } from './dto/sign-up.dto';
 
 const redis = new Redis({
-  host: process.env.REDIS_HOST,
-  port: Number(process.env.REDIS_PORT),
-  password: process.env.REDIS_PASSWORD,
+  host: env.redisHost,
+  port: Number(env.redisPort),
+  password: env.redisPassword,
 });
 
 @Injectable()
@@ -28,12 +31,15 @@ export class AuthService {
     private readonly accountsRepo: AccountsRepository,
     private readonly jwtService: JwtService,
     private mailQueue: MailQueue,
+    private readonly tenantContext: TenantContextService,
   ) {}
 
   async signin(signinDto: SigninDto) {
     const { email, password } = signinDto;
 
-    const account = await this.accountsRepo.findUnique({
+    this.requireTenant();
+
+    const account = await this.accountsRepo.findFirst({
       where: { email },
     });
 
@@ -47,7 +53,7 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials.');
     }
 
-    const accessToken = await this.generateAccessToken(account.id);
+    const accessToken = await this.generateAccessToken(account);
 
     return { accessToken };
   }
@@ -55,7 +61,9 @@ export class AuthService {
   async signup(signupDto: SignupDto) {
     const { name, cpf, email, password, role } = signupDto;
 
-    const emailTaken = await this.accountsRepo.findUnique({
+    const tenantId = this.requireTenant();
+
+    const emailTaken = await this.accountsRepo.findFirst({
       where: { email },
       select: { id: true },
     });
@@ -67,10 +75,10 @@ export class AuthService {
     const hashedPassword = await hash(password, 12);
 
     const account = await this.accountsRepo.create({
-      data: { name, cpf, email, password: hashedPassword, role },
+      data: { tenantId, name, cpf, email, password: hashedPassword, role },
     });
 
-    const accessToken = await this.generateAccessToken(account.id);
+    const accessToken = await this.generateAccessToken(account);
 
     await this.mailQueue.sendWelcomeEmail({
       to: account.email,
@@ -81,14 +89,16 @@ export class AuthService {
   }
 
   async forgotPassword(email: string) {
-    const user = await this.accountsRepo.findUnique({ where: { email } });
+    this.requireTenant();
+
+    const user = await this.accountsRepo.findFirst({ where: { email } });
     // sempre retorna ok pra não vazar se existe ou não
     if (!user) return { ok: true };
 
     const jti = randomUUID();
 
     const token = this.jwtService.sign(
-      { email: user.email, jti },
+      { email: user.email, tenantId: user.tenantId, jti },
       {
         secret: process.env.JWT_RESET_SECRET,
         expiresIn: '15m',
@@ -115,6 +125,7 @@ export class AuthService {
     const payload = await this.jwtService.verifyAsync<{
       jti: string;
       sub: string;
+      tenantId: string;
     }>(token, {
       secret: process.env.JWT_RESET_SECRET,
     });
@@ -122,9 +133,8 @@ export class AuthService {
     const userId = payload.sub;
     const jti = payload.jti;
 
-    console.log({ payload });
-    console.log({ userId });
-    console.log({ jti });
+    // Scope the update to the tenant carried by the reset token.
+    this.tenantContext.set({ tenantId: payload.tenantId });
 
     // one-time use
     const exists = await redis.get(`pwdreset:${jti}`);
@@ -138,16 +148,30 @@ export class AuthService {
       data: { password: passwordHash },
     });
 
-    // opcional: revogar todos refresh tokens (força login novamente)
-    // await this.prisma.refreshToken.updateMany({
-    //   where: { userId, revokedAt: null },
-    //   data: { revokedAt: new Date() },
-    // });
-
     return { ok: true };
   }
 
-  private generateAccessToken(accountId: string) {
-    return this.jwtService.signAsync({ sub: accountId });
+  private requireTenant(): string {
+    const tenantId = this.tenantContext.tenantId;
+
+    if (!tenantId) {
+      throw new BadRequestException(
+        'Tenant is required. Provide a valid "x-tenant" header.',
+      );
+    }
+
+    return tenantId;
+  }
+
+  private generateAccessToken(account: {
+    id: string;
+    tenantId: string;
+    role: Role;
+  }) {
+    return this.jwtService.signAsync({
+      sub: account.id,
+      tenantId: account.tenantId,
+      role: account.role,
+    });
   }
 }

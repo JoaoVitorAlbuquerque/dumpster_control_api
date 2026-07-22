@@ -7,8 +7,6 @@ export class MailQueue {
   constructor(@InjectQueue('mail') private queue: Queue) {}
 
   sendPasswordResetEmail(data: { to: string; name: string; link: string }) {
-    console.log('Enviando email de redefinição de senha para', data.to);
-
     return this.queue.add('password-reset', data, {
       attempts: 5,
       backoff: { type: 'exponential', delay: 2000 },

@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { AccountsRepository } from 'src/shared/database/repositories/accounts.repositories';
 import { UpdateAccountDto } from './dto/update-account.dto';
-import { ValidateUserRoleService } from './validate-user-role.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 
 @Injectable()
@@ -9,7 +8,6 @@ export class AccountsService {
   constructor(
     private readonly accountsRepo: AccountsRepository,
     private readonly auditLogsService: AuditLogsService,
-    private readonly validateUserRoleService: ValidateUserRoleService,
   ) {}
 
   getUserById(userId: string) {
@@ -29,8 +27,6 @@ export class AccountsService {
     updateAccountDto: UpdateAccountDto,
     req?: any,
   ) {
-    await this.validateUserRoleService.validate(userId);
-
     const before = await this.accountsRepo.findUnique({
       where: { id: accountId, isActive: true },
     });

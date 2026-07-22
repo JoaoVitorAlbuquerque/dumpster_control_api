@@ -18,13 +18,18 @@ import * as ExcelJS from 'exceljs';
 import * as path from 'path';
 import * as fs from 'fs';
 
+import { Role } from '@prisma/client';
+
 import { RequestsService } from './requests.service';
 import { CreateRequestDto } from './dto/create-request.dto';
 import { UpdateRequestDto } from './dto/update-request.dto';
 import { ActiveUserId } from 'src/shared/decorators/ActiveUserId';
 import { IsPublic } from 'src/shared/decorators/IsPublic';
+import { Roles } from 'src/shared/decorators/Roles';
 import { Status } from './entities/Status';
 import { generateExcelRequestsReport } from 'src/shared/utils/excel-requests-report';
+
+const STAFF_ROLES = [Role.ADMIN, Role.OPERATOR] as const;
 
 @Controller('requests')
 export class RequestsController {
@@ -45,6 +50,7 @@ export class RequestsController {
     return this.requestsService.createPublic(createRequestDto, req);
   }
 
+  @Roles(...STAFF_ROLES)
   @Get()
   findAll(
     @ActiveUserId() userId: string,
@@ -79,21 +85,25 @@ export class RequestsController {
     return this.requestsService.findByProtocol(protocolCode);
   }
 
+  @Roles(...STAFF_ROLES)
   @Get('status/requested')
   findAllByStatusRequested() {
     return this.requestsService.findAllByStatusRequested();
   }
 
+  @Roles(...STAFF_ROLES)
   @Get('user/requests')
   findAllRequestsByUser() {
     return this.requestsService.findAllRequestsByUser();
   }
 
+  @Roles(...STAFF_ROLES)
   @Get('map/delivered')
   findDeliveredForMap() {
     return this.requestsService.findDeliveredForMap();
   }
 
+  @Roles(...STAFF_ROLES)
   @Get('analytics')
   findAnalytics(
     @Query('startDate') startDate?: string,
@@ -103,12 +113,14 @@ export class RequestsController {
     return this.requestsService.getAnalytics({ startDate, endDate, bucket });
   }
 
+  @Roles(...STAFF_ROLES)
   @Get('abuse')
   async getAbuseReportData(@Query('year') queryYear?: string) {
     const year = queryYear ? parseInt(queryYear, 10) : new Date().getFullYear();
     return await this.requestsService.getAbuseReport(year);
   }
 
+  @Roles(...STAFF_ROLES)
   @Get('abuse/export')
   async exportAbuseReport(
     @Res() res: Response,
@@ -123,6 +135,7 @@ export class RequestsController {
     await generateExcelRequestsReport(reportData, res, year);
   }
 
+  @Roles(...STAFF_ROLES)
   @Get('approved/pdf')
   @Header('Content-Type', 'application/pdf')
   @Header('Content-Disposition', 'attachment; filename="requests.pdf"')
@@ -350,6 +363,7 @@ export class RequestsController {
     doc.end();
   }
 
+  @Roles(...STAFF_ROLES)
   @Get('export/excel')
   @Header(
     'Content-Type',
@@ -430,6 +444,7 @@ export class RequestsController {
     res.end();
   }
 
+  @Roles(...STAFF_ROLES)
   @Get('export/pdf')
   @Header('Content-Type', 'application/pdf')
   async generateSelectedRequestsPdf(
@@ -444,6 +459,7 @@ export class RequestsController {
     await this.requestsService.generatePdf(requests, res);
   }
 
+  @Roles(...STAFF_ROLES)
   @Patch(':requestId')
   update(
     @ActiveUserId() accountId: string,
@@ -459,6 +475,7 @@ export class RequestsController {
     );
   }
 
+  @Roles(...STAFF_ROLES)
   @Patch(':requestId/soft-delete')
   softDelete(
     @ActiveUserId() accountId: string,
@@ -468,6 +485,7 @@ export class RequestsController {
     return this.requestsService.softDelete(accountId, requestId, req);
   }
 
+  @Roles(Role.ADMIN)
   @Delete(':id')
   remove(@Param('id') id: string) {
     return this.requestsService.remove(+id);

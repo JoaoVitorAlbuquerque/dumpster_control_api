@@ -8,18 +8,18 @@ export class AccountsRepository {
   constructor(private readonly prismaService: PrismaService) {}
 
   create(createDto: Prisma.AccountCreateArgs) {
-    return this.prismaService.account.create(createDto);
+    return this.prismaService.client.account.create(createDto);
   }
 
   findUnique(findUniqueDto: Prisma.AccountFindUniqueArgs) {
-    return this.prismaService.account.findUnique(findUniqueDto);
+    return this.prismaService.client.account.findUnique(findUniqueDto);
   }
 
   findFirst(findFirstDto: Prisma.AccountFindFirstArgs) {
-    return this.prismaService.account.findFirst(findFirstDto);
+    return this.prismaService.client.account.findFirst(findFirstDto);
   }
 
   update(updateDto: Prisma.AccountUpdateArgs) {
-    return this.prismaService.account.update(updateDto);
+    return this.prismaService.client.account.update(updateDto);
   }
 }

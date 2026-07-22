@@ -16,13 +16,26 @@ export class CityGeoService {
       'geo',
       'city.geojson',
     );
-    const geojson = JSON.parse(fs.readFileSync(geoPath, 'utf-8'));
+
+    try {
+      const geojson = JSON.parse(fs.readFileSync(geoPath, 'utf-8'));
+      this.polygons = CityGeoService.extractPolygons(geojson);
+    } catch {
+      this.polygons = [];
+    }
+
+    console.log('[CityGeoService] default polygons loaded:', this.polygons.length);
+  }
+
+  /** Normalizes any GeoJSON shape into a list of polygon Features. */
+  static extractPolygons(geojson: any): any[] {
+    if (!geojson) return [];
 
     if (
       geojson?.type === 'FeatureCollection' &&
       Array.isArray(geojson.features)
     ) {
-      this.polygons = geojson.features.filter(
+      return geojson.features.filter(
         (f: any) =>
           f?.type === 'Feature' &&
           f?.geometry &&
@@ -30,23 +43,25 @@ export class CityGeoService {
             f.geometry.type === 'MultiPolygon') &&
           Array.isArray(f.geometry.coordinates),
       );
-    } else if (geojson?.type === 'Feature') {
-      this.polygons = [geojson];
-    } else if (
-      geojson?.type === 'Polygon' ||
-      geojson?.type === 'MultiPolygon'
-    ) {
-      this.polygons = [{ type: 'Feature', properties: {}, geometry: geojson }];
     }
 
-    console.log('[CityGeoService] polygons loaded:', this.polygons.length);
+    if (geojson?.type === 'Feature') {
+      return [geojson];
+    }
+
+    if (geojson?.type === 'Polygon' || geojson?.type === 'MultiPolygon') {
+      return [{ type: 'Feature', properties: {}, geometry: geojson }];
+    }
+
+    return [];
   }
 
-  // turf usa [lng, lat]
-  isInsideCity(lng: number, lat: number): boolean {
+  // turf usa [lng, lat]. Optionally validate against tenant-specific polygons.
+  isInsideCity(lng: number, lat: number, polygons?: any[]): boolean {
+    const polys = polygons && polygons.length ? polygons : this.polygons;
     const pt = point([lng, lat]);
 
-    for (const poly of this.polygons) {
+    for (const poly of polys) {
       if (booleanPointInPolygon(pt, poly)) return true;
     }
     return false;
