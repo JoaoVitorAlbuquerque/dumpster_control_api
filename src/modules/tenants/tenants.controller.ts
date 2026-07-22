@@ -8,6 +8,7 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 
 import { Roles } from 'src/shared/decorators/Roles';
@@ -15,6 +16,8 @@ import { CreateTenantDto } from './dto/create-tenant.dto';
 import { UpdateTenantDto } from './dto/update-tenant.dto';
 import { TenantsService } from './tenants.service';
 
+@ApiTags('Tenants')
+@ApiBearerAuth()
 @Roles(Role.SUPER_ADMIN)
 @Controller('tenants')
 export class TenantsController {

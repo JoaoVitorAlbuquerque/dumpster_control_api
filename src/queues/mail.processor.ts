@@ -17,7 +17,7 @@ export class MailProcessor extends WorkerHost {
 
   async process(job: Job) {
     try {
-      const from = process.env.EMAIL_FROM;
+      const from = env.emailFrom;
 
       if (!from) throw new Error('EMAIL_FROM não configurado');
       if (!env.resend) throw new Error('RESEND_API_KEY não configurado');
@@ -56,7 +56,7 @@ export class MailProcessor extends WorkerHost {
           protocol,
           activity,
           rules,
-          statusUrl: `${process.env.FRONT_URL}/consult-protocol`,
+          statusUrl: `${env.frontUrl}/consult-protocol`,
         });
 
         await this.resend.emails.send({
@@ -71,7 +71,7 @@ export class MailProcessor extends WorkerHost {
         const { alertReasons } = job.data;
         await this.resend.emails.send({
           from,
-          to: 'joao.albuquerque139@al.unieduk.com.br', // to Modificar para destinatário real quando definido
+          to: env.emailTo || from,
           subject: '⚠️ ALERTA: Abuso de Solicitação de Caçamba',
           html: `
             <h2>Alerta Automático de Fiscalização</h2>

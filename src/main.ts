@@ -1,26 +1,63 @@
-// import 'dotenv/config';
-
 import { NestFactory } from '@nestjs/core';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
-import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 
-async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+import helmet from 'helmet';
+import * as compression from 'compression';
 
-  app.useGlobalPipes(new ValidationPipe());
-  app.enableCors({ origin: '*' });
+import { AppModule } from './app.module';
+import { env } from './shared/config/env';
+import { AppLogger } from './shared/observability/app-logger.service';
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+
+  app.useLogger(app.get(AppLogger));
+
+  app.use(helmet());
+  app.use(compression());
+
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      transform: true,
+      transformOptions: { enableImplicitConversion: true },
+    }),
+  );
+
+  app.enableCors({
+    origin: env.corsOrigins,
+    credentials: true,
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'x-tenant',
+      'x-correlation-id',
+    ],
+  });
 
   const config = new DocumentBuilder()
-    .setTitle('Prefeitura - Solicitação de Caçambas')
-    .setDescription('API de Solicitações (cidadão + operadores/admin)')
+    .setTitle('Plataforma de Gestão Municipal - API')
+    .setDescription(
+      'API multi-tenant para gestão de solicitações, ativos e serviços municipais.',
+    )
     .setVersion('1.0.0')
-    .addTag('Caçambas')
     .addBearerAuth()
+    .addGlobalParameters({
+      name: 'x-tenant',
+      in: 'header',
+      required: false,
+      description:
+        'Slug do tenant (prefeitura). Obrigatório nas rotas públicas para identificar o município.',
+      schema: { type: 'string' },
+    })
     .build();
-  const documentFactory = () => SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('api', app, documentFactory);
 
-  await app.listen(process.env.PORT ?? 3000);
+  const documentFactory = () => SwaggerModule.createDocument(app, config);
+  SwaggerModule.setup('docs', app, documentFactory, {
+    swaggerOptions: { persistAuthorization: true },
+  });
+
+  await app.listen(env.port);
 }
 bootstrap();

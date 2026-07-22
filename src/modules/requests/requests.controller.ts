@@ -18,6 +18,7 @@ import * as ExcelJS from 'exceljs';
 import * as path from 'path';
 import * as fs from 'fs';
 
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 
 import { RequestsService } from './requests.service';
@@ -31,6 +32,8 @@ import { generateExcelRequestsReport } from 'src/shared/utils/excel-requests-rep
 
 const STAFF_ROLES = [Role.ADMIN, Role.OPERATOR] as const;
 
+@ApiTags('Requests')
+@ApiBearerAuth()
 @Controller('requests')
 export class RequestsController {
   constructor(private readonly requestsService: RequestsService) {}
@@ -373,8 +376,20 @@ export class RequestsController {
     'Content-Disposition',
     'attachment; filename=relatorio-solicitacoes.xlsx',
   )
-  async exportRequestsExcel(@Query() filters, @Res() res) {
-    const { data } = await this.findAll(filters);
+  async exportRequestsExcel(
+    @Res() res: Response,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+    @Query('status') status?: Status,
+  ) {
+    const { data } = await this.requestsService.findAll(null, {
+      startDate,
+      endDate,
+      status,
+      accountId: undefined,
+      page: 1,
+      limit: 100000,
+    });
 
     const workbook = new ExcelJS.Workbook();
     const worksheet = workbook.addWorksheet('Solicitações');

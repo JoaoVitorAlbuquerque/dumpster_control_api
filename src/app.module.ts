@@ -1,5 +1,6 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 
 import { AccountsModule } from './modules/accounts/accounts.module';
 import { DatabaseModule } from './shared/database/database.module';
@@ -10,10 +11,15 @@ import { AuditLogsModule } from './modules/audit-logs/audit-logs.module';
 import { TenantsModule } from './modules/tenants/tenants.module';
 import { QueuesModule } from './queues/queues.module';
 import { RolesGuard } from './shared/guards/roles.guard';
+import { AllExceptionsFilter } from './shared/filters/all-exceptions.filter';
+import { LoggingInterceptor } from './shared/interceptors/logging.interceptor';
+import { ObservabilityModule } from './shared/observability/observability.module';
 import { TenantContextMiddleware } from './shared/tenant/tenant-context.middleware';
 
 @Module({
   imports: [
+    ObservabilityModule,
+    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
     AccountsModule,
     DatabaseModule,
     AuthModule,
@@ -25,7 +31,11 @@ import { TenantContextMiddleware } from './shared/tenant/tenant-context.middlewa
   controllers: [],
   providers: [
     TenantContextMiddleware,
-    // AuthGuard must run before RolesGuard so that request.role is populated.
+    // Guard order matters: throttle -> authenticate -> authorize.
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
+    },
     {
       provide: APP_GUARD,
       useClass: AuthGuard,
@@ -33,6 +43,14 @@ import { TenantContextMiddleware } from './shared/tenant/tenant-context.middlewa
     {
       provide: APP_GUARD,
       useClass: RolesGuard,
+    },
+    {
+      provide: APP_FILTER,
+      useClass: AllExceptionsFilter,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: LoggingInterceptor,
     },
   ],
 })

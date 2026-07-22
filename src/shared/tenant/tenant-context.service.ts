@@ -7,6 +7,8 @@ export interface TenantStore {
   tenantId?: string;
   userId?: string;
   role?: Role;
+  /** Per-request trace id, propagated to logs and responses. */
+  correlationId?: string;
   /** When true, Prisma tenant scoping is skipped (platform/super-admin operations). */
   bypassTenantScope?: boolean;
 }
@@ -39,6 +41,10 @@ export class TenantContextService {
 
   get role(): Role | undefined {
     return this.als.getStore()?.role;
+  }
+
+  get correlationId(): string | undefined {
+    return this.als.getStore()?.correlationId;
   }
 
   get isSuperAdmin(): boolean {
