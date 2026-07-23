@@ -10,6 +10,7 @@ import { RequestsModule } from './modules/requests/requests.module';
 import { AuditLogsModule } from './modules/audit-logs/audit-logs.module';
 import { TenantsModule } from './modules/tenants/tenants.module';
 import { ReportsModule } from './modules/reports/reports.module';
+import { AssetsModule } from './modules/assets/assets.module';
 import { QueuesModule } from './queues/queues.module';
 import { RolesGuard } from './shared/guards/roles.guard';
 import { AllExceptionsFilter } from './shared/filters/all-exceptions.filter';
@@ -30,6 +31,7 @@ import { TenantContextMiddleware } from './shared/tenant/tenant-context.middlewa
     AuditLogsModule,
     TenantsModule,
     ReportsModule,
+    AssetsModule,
     QueuesModule,
   ],
   controllers: [],

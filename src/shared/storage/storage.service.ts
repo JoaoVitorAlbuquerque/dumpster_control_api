@@ -59,6 +59,21 @@ export class StorageService {
     );
   }
 
+  /** Pre-signed PUT URL for direct browser-to-S3 upload. */
+  async getUploadUrl(key: string, contentType: string): Promise<string> {
+    const client = this.ensureConfigured();
+
+    const command = new PutObjectCommand({
+      Bucket: env.s3Bucket,
+      Key: key,
+      ContentType: contentType,
+    });
+
+    return getSignedUrl(client, command, {
+      expiresIn: env.s3PresignExpiresSeconds,
+    });
+  }
+
   /** Pre-signed GET URL, valid for env.s3PresignExpiresSeconds. */
   async getDownloadUrl(key: string, filename?: string): Promise<string> {
     const client = this.ensureConfigured();

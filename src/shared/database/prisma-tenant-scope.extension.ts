@@ -10,6 +10,13 @@ const SCOPED_MODELS = new Set([
   'RefreshToken',
   'AuditLog',
   'Report',
+  'Asset',
+  'AssetCategory',
+  'AssetVehicle',
+  'AssetMachine',
+  'AssetDumpster',
+  'AssetEvent',
+  'AssetAttachment',
 ]);
 
 /** Operations whose `where` clause is filtered by tenant. */

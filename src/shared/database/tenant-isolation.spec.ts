@@ -116,4 +116,36 @@ describe('Tenant isolation (integration)', () => {
   it('fails closed when a scoped model is queried with no tenant context', async () => {
     await expect(prisma.client.request.findMany({})).rejects.toThrow();
   });
+
+  it('scopes assets (extension applies to newly added models)', async () => {
+    const assetB = await run(tenantB, () =>
+      prisma.client.asset.create({
+        data: {
+          tenantId: tenantB,
+          kind: 'EQUIPMENT',
+          code: `A-${randomUUID().slice(0, 8)}`,
+          name: 'Asset B',
+        },
+      }),
+    );
+    await run(tenantA, () =>
+      prisma.client.asset.create({
+        data: {
+          tenantId: tenantA,
+          kind: 'EQUIPMENT',
+          code: `A-${randomUUID().slice(0, 8)}`,
+          name: 'Asset A',
+        },
+      }),
+    );
+
+    const aList = await run(tenantA, () => prisma.client.asset.findMany({}));
+    expect(aList.every((a) => a.tenantId === tenantA)).toBe(true);
+    expect(aList.find((a) => a.id === assetB.id)).toBeUndefined();
+
+    const crossRead = await run(tenantA, () =>
+      prisma.client.asset.findUnique({ where: { id: assetB.id } }),
+    );
+    expect(crossRead).toBeNull();
+  });
 });
