@@ -1,8 +1,9 @@
-import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 
 import { PrismaService } from 'src/shared/database/prisma.service';
 import { RequestsRepository } from 'src/shared/database/repositories/requests.repositories';
+import { MetricsService } from 'src/shared/observability/metrics.service';
 import { buildRequestsExcel } from 'src/shared/reports/build-requests-excel';
 import { buildRequestsPdf } from 'src/shared/reports/build-requests-pdf';
 import { StorageService } from 'src/shared/storage/storage.service';
@@ -24,8 +25,19 @@ export class ReportsProcessor extends WorkerHost {
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly tenantContext: TenantContextService,
+    private readonly metrics: MetricsService,
   ) {
     super();
+  }
+
+  @OnWorkerEvent('completed')
+  onCompleted() {
+    this.metrics.recordQueueJob('reports', 'completed');
+  }
+
+  @OnWorkerEvent('failed')
+  onFailed() {
+    this.metrics.recordQueueJob('reports', 'failed');
   }
 
   async process(job: Job<ReportJobData>) {

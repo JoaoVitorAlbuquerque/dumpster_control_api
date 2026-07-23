@@ -17,6 +17,12 @@ const SCOPED_MODELS = new Set([
   'AssetDumpster',
   'AssetEvent',
   'AssetAttachment',
+  'ServiceWorkflow',
+  'WorkflowState',
+  'WorkflowTransition',
+  'Service',
+  'ServiceOrder',
+  'ServiceOrderEvent',
 ]);
 
 /** Operations whose `where` clause is filtered by tenant. */

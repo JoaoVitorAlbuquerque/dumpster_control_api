@@ -115,12 +115,23 @@ class Env {
   @IsOptional()
   s3PresignExpiresIn: string = '900';
 
+  // Domain-event fan-out. When an external bus is named (EventBridge in Phase 7),
+  // the ExternalEventPublisher forwards domain events to it; otherwise events stay
+  // in-process (EventEmitter only). Kept optional so the app boots without it.
+  @IsString()
+  @IsOptional()
+  eventBusName?: string;
+
   get isProduction(): boolean {
     return this.nodeEnv === 'production';
   }
 
   get isStorageConfigured(): boolean {
     return !!this.s3Bucket;
+  }
+
+  get isExternalEventBusConfigured(): boolean {
+    return !!this.eventBusName;
   }
 
   get s3ForcePathStyle(): boolean {
@@ -170,6 +181,7 @@ export const env: Env = plainToInstance(
     s3SecretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
     s3ForcePathStyleRaw: process.env.S3_FORCE_PATH_STYLE,
     s3PresignExpiresIn: process.env.S3_PRESIGN_EXPIRES,
+    eventBusName: process.env.EVENT_BUS_NAME,
   },
   { exposeUnsetFields: false },
 );

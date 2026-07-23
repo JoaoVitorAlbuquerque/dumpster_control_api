@@ -1,10 +1,11 @@
-import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import { endOfYear, startOfYear } from 'date-fns';
 import { PrismaService } from 'src/shared/database/prisma.service';
 import { RequestsRepository } from 'src/shared/database/repositories/requests.repositories';
 import { CityGeoService } from 'src/shared/geo/city-geo.service';
 import { MapboxService } from 'src/shared/mapbox/mapbox.service';
+import { MetricsService } from 'src/shared/observability/metrics.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
 import { MailQueue } from './mail.queue';
 
@@ -17,8 +18,19 @@ export class GeocodeProcessor extends WorkerHost {
     private mailQueue: MailQueue,
     private readonly prisma: PrismaService,
     private readonly tenantContext: TenantContextService,
+    private readonly metrics: MetricsService,
   ) {
     super();
+  }
+
+  @OnWorkerEvent('completed')
+  onCompleted() {
+    this.metrics.recordQueueJob('geocode', 'completed');
+  }
+
+  @OnWorkerEvent('failed')
+  onFailed() {
+    this.metrics.recordQueueJob('geocode', 'failed');
   }
 
   async process(

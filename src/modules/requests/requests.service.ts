@@ -3,14 +3,17 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { randomBytes } from 'node:crypto';
+
 import { Prisma } from '@prisma/client';
 import { endOfYear, startOfYear } from 'date-fns';
-import { customAlphabet } from 'nanoid';
 
 import { GeocodeQueue } from 'src/queues/geocode.queue';
 import { MailQueue } from 'src/queues/mail.queue';
 import { PrismaService } from 'src/shared/database/prisma.service';
 import { RequestsRepository } from 'src/shared/database/repositories/requests.repositories';
+import { DomainEventBus } from 'src/shared/events/event-bus.service';
+import { DomainEventName } from 'src/shared/events/domain-events';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
 import { getActivityRules } from 'src/shared/utils/get-activity-rules';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
@@ -28,6 +31,7 @@ export class RequestsService {
     private mailQueue: MailQueue,
     private readonly prismaService: PrismaService,
     private readonly tenantContext: TenantContextService,
+    private readonly events: DomainEventBus,
   ) {}
 
   async create(userId: string, createRequestDto: CreateRequestDto, req?: any) {
@@ -76,6 +80,12 @@ export class RequestsService {
         rules,
       });
     }
+
+    await this.events.publish(DomainEventName.RequestCreated, {
+      requestId: request.id,
+      protocol: request.protocol,
+      public: false,
+    });
 
     return {
       id: request.id,
@@ -135,6 +145,12 @@ export class RequestsService {
         rules,
       });
     }
+
+    await this.events.publish(DomainEventName.RequestCreated, {
+      requestId: request.id,
+      protocol: request.protocol,
+      public: true,
+    });
 
     return {
       id: request.id,
@@ -619,8 +635,12 @@ export class RequestsService {
   }
 
   private generateProtocol(): string {
-    const nano = customAlphabet('0123456789ABCDEFGHJKLMNPQRSTUVWXYZ', 6);
-
-    return `REQ${nano()}`;
+    const alphabet = '0123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const bytes = randomBytes(6);
+    let code = '';
+    for (let i = 0; i < 6; i++) {
+      code += alphabet[bytes[i] % alphabet.length];
+    }
+    return `REQ${code}`;
   }
 }

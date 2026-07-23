@@ -90,6 +90,22 @@ enum AttachmentKind {
   DOCUMENT
 }
 
+enum WorkflowStateCategory {
+  OPEN
+  IN_PROGRESS
+  DONE
+  CANCELLED
+}
+
+enum ServiceOrderEventType {
+  CREATED
+  TRANSITION
+  ASSIGNED
+  SCHEDULED
+  COMMENT
+  RATED
+}
+
 model Tenant {
   id        String    @id @default(uuid()) @db.Uuid
   slug      String    @unique
@@ -108,6 +124,9 @@ model Tenant {
   reports         Report[]
   assets          Asset[]
   assetCategories AssetCategory[]
+  services        Service[]
+  serviceWorkflows ServiceWorkflow[]
+  serviceOrders   ServiceOrder[]
 
   @@map("tenants")
 }
@@ -124,11 +143,12 @@ model Account {
   updatedAt DateTime @updatedAt @map("updated_at")
   isActive  Boolean  @default(true) @map("is_active")
 
-  tenant            Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  refreshTokens     RefreshToken[]
-  requests          Request[]
-  auditLogs         AuditLog[]
-  assetsResponsible Asset[]
+  tenant                Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  refreshTokens         RefreshToken[]
+  requests              Request[]
+  auditLogs             AuditLog[]
+  assetsResponsible     Asset[]
+  serviceOrdersAssigned ServiceOrder[]
 
   @@unique([tenantId, email])
   @@unique([tenantId, cpf])
@@ -372,4 +392,137 @@ model AssetAttachment {
 
   @@index([tenantId, assetId])
   @@map("asset_attachments")
+}
+
+model ServiceWorkflow {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  name      String
+  isDefault Boolean  @default(false) @map("is_default")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  tenant       Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  states       WorkflowState[]
+  transitions  WorkflowTransition[]
+  services     Service[]
+  serviceOrders ServiceOrder[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("service_workflows")
+}
+
+model WorkflowState {
+  id         String                @id @default(uuid()) @db.Uuid
+  tenantId   String                @map("tenant_id") @db.Uuid
+  workflowId String                @map("workflow_id") @db.Uuid
+  name       String
+  order      Int
+  isInitial  Boolean               @default(false) @map("is_initial")
+  isFinal    Boolean               @default(false) @map("is_final")
+  category   WorkflowStateCategory @default(OPEN)
+  createdAt  DateTime              @default(now()) @map("created_at")
+
+  workflow ServiceWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@unique([workflowId, name])
+  @@index([tenantId])
+  @@map("workflow_states")
+}
+
+model WorkflowTransition {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  workflowId   String   @map("workflow_id") @db.Uuid
+  fromStateId  String   @map("from_state_id") @db.Uuid
+  toStateId    String   @map("to_state_id") @db.Uuid
+  allowedRoles Role[]   @map("allowed_roles")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  workflow ServiceWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([workflowId])
+  @@map("workflow_transitions")
+}
+
+model Service {
+  id                   String    @id @default(uuid()) @db.Uuid
+  tenantId             String    @map("tenant_id") @db.Uuid
+  workflowId           String    @map("workflow_id") @db.Uuid
+  code                 String
+  name                 String
+  description          String?
+  category             String?
+  isActive             Boolean   @default(true) @map("is_active")
+  allowsCitizenRequest Boolean   @default(false) @map("allows_citizen_request")
+  config               Json?
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+  deletedAt            DateTime? @map("deleted_at")
+
+  tenant        Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  workflow      ServiceWorkflow @relation(fields: [workflowId], references: [id], onDelete: Restrict)
+  serviceOrders ServiceOrder[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@map("services")
+}
+
+model ServiceOrder {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @map("tenant_id") @db.Uuid
+  serviceId          String    @map("service_id") @db.Uuid
+  workflowId         String    @map("workflow_id") @db.Uuid
+  currentStateId     String    @map("current_state_id") @db.Uuid
+  protocol           String
+  requesterAccountId String?   @map("requester_account_id") @db.Uuid
+  requesterName      String    @map("requester_name")
+  requesterContact   String?   @map("requester_contact")
+  requesterCpf       String?   @map("requester_cpf")
+  requesterEmail     String?   @map("requester_email")
+  address            String?
+  latitude           Decimal?  @db.Decimal(10, 7)
+  longitude          Decimal?  @db.Decimal(10, 7)
+  assignedToId       String?   @map("assigned_to_id") @db.Uuid
+  priority           Priority  @default(LOW)
+  description        String?
+  scheduledFor       DateTime? @map("scheduled_for")
+  completedAt        DateTime? @map("completed_at")
+  rating             Int?
+  ratingComment      String?   @map("rating_comment")
+  isActive           Boolean   @default(true) @map("is_active")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  service    Service             @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  workflow   ServiceWorkflow     @relation(fields: [workflowId], references: [id], onDelete: Restrict)
+  assignedTo Account?            @relation(fields: [assignedToId], references: [id], onDelete: SetNull)
+  events     ServiceOrderEvent[]
+
+  @@unique([tenantId, protocol])
+  @@index([tenantId])
+  @@index([tenantId, currentStateId])
+  @@index([tenantId, serviceId])
+  @@map("service_orders")
+}
+
+model ServiceOrderEvent {
+  id             String                @id @default(uuid()) @db.Uuid
+  tenantId       String                @map("tenant_id") @db.Uuid
+  serviceOrderId String                @map("service_order_id") @db.Uuid
+  type           ServiceOrderEventType
+  fromStateId    String?               @map("from_state_id") @db.Uuid
+  toStateId      String?               @map("to_state_id") @db.Uuid
+  actorAccountId String?               @map("actor_account_id") @db.Uuid
+  note           String?
+  createdAt      DateTime              @default(now()) @map("created_at")
+
+  serviceOrder ServiceOrder @relation(fields: [serviceOrderId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, serviceOrderId])
+  @@map("service_order_events")
 }

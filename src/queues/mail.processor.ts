@@ -1,12 +1,27 @@
-import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 import { Resend } from 'resend';
 import { env } from 'src/shared/config/env';
 import { buildRequestEmail } from 'src/shared/emails/build-request-email';
+import { MetricsService } from 'src/shared/observability/metrics.service';
 
 @Processor('mail')
 export class MailProcessor extends WorkerHost {
   private resend = new Resend(env.resend);
+
+  constructor(private readonly metrics: MetricsService) {
+    super();
+  }
+
+  @OnWorkerEvent('completed')
+  onCompleted() {
+    this.metrics.recordQueueJob('mail', 'completed');
+  }
+
+  @OnWorkerEvent('failed')
+  onFailed() {
+    this.metrics.recordQueueJob('mail', 'failed');
+  }
 
   // private transporter = nodemailer.createTransport({
   //   host: process.env.SMTP_HOST,

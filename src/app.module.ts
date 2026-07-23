@@ -11,17 +11,23 @@ import { AuditLogsModule } from './modules/audit-logs/audit-logs.module';
 import { TenantsModule } from './modules/tenants/tenants.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { AssetsModule } from './modules/assets/assets.module';
+import { ServicesModule } from './modules/services/services.module';
 import { QueuesModule } from './queues/queues.module';
 import { RolesGuard } from './shared/guards/roles.guard';
 import { AllExceptionsFilter } from './shared/filters/all-exceptions.filter';
 import { LoggingInterceptor } from './shared/interceptors/logging.interceptor';
+import { MetricsInterceptor } from './shared/interceptors/metrics.interceptor';
 import { ObservabilityModule } from './shared/observability/observability.module';
+import { EventsModule } from './shared/events/events.module';
+import { HealthModule } from './shared/health/health.module';
 import { StorageModule } from './shared/storage/storage.module';
 import { TenantContextMiddleware } from './shared/tenant/tenant-context.middleware';
 
 @Module({
   imports: [
     ObservabilityModule,
+    EventsModule,
+    HealthModule,
     StorageModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
     AccountsModule,
@@ -32,6 +38,7 @@ import { TenantContextMiddleware } from './shared/tenant/tenant-context.middlewa
     TenantsModule,
     ReportsModule,
     AssetsModule,
+    ServicesModule,
     QueuesModule,
   ],
   controllers: [],
@@ -57,6 +64,10 @@ import { TenantContextMiddleware } from './shared/tenant/tenant-context.middlewa
     {
       provide: APP_INTERCEPTOR,
       useClass: LoggingInterceptor,
+    },
+    {
+      provide: APP_INTERCEPTOR,
+      useClass: MetricsInterceptor,
     },
   ],
 })
