@@ -2,13 +2,13 @@ import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 
-import { AuthService } from './auth.service';
-import { SignupDto } from './dto/sign-up.dto';
-import { SigninDto } from './dto/sign-in.dto';
 import { IsPublic } from 'src/shared/decorators/IsPublic';
+import { AuthService } from './auth.service';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
-import { ResetPasswordDto } from './dto/reset-password.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
+import { SigninDto } from './dto/sign-in.dto';
+import { SignupDto } from './dto/sign-up.dto';
 
 @ApiTags('Auth')
 @IsPublic()
@@ -24,13 +24,17 @@ export class AuthController {
     return this.authService.signin(signinDto);
   }
 
-  @ApiOperation({ summary: 'Cadastro público de cidadão (requer header x-tenant).' })
+  @ApiOperation({
+    summary: 'Cadastro público de cidadão (requer header x-tenant).',
+  })
   @Post('sign-up')
   create(@Body() signupDto: SignupDto) {
     return this.authService.signup(signupDto);
   }
 
-  @ApiOperation({ summary: 'Renova o access token (rotaciona o refresh token).' })
+  @ApiOperation({
+    summary: 'Renova o access token (rotaciona o refresh token).',
+  })
   @HttpCode(HttpStatus.OK)
   @Post('refresh')
   refresh(@Body() dto: RefreshTokenDto) {
@@ -50,7 +54,9 @@ export class AuthController {
     return this.authService.forgotPassword(dto.email);
   }
 
-  @ApiOperation({ summary: 'Redefine a senha a partir do token recebido por e-mail.' })
+  @ApiOperation({
+    summary: 'Redefine a senha a partir do token recebido por e-mail.',
+  })
   @Post('reset-password')
   resetPassword(@Body() dto: ResetPasswordDto) {
     return this.authService.resetPassword(dto.token, dto.newPassword);

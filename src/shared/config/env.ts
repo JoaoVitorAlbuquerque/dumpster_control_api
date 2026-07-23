@@ -85,8 +85,51 @@ class Env {
   @IsNotEmpty()
   redisPassword: string;
 
+  // S3 / object storage (optional so the app boots without it; StorageService
+  // throws a clear error only when used unconfigured).
+  @IsString()
+  @IsOptional()
+  s3Bucket?: string;
+
+  @IsString()
+  @IsOptional()
+  s3Region: string = 'us-east-1';
+
+  @IsString()
+  @IsOptional()
+  s3Endpoint?: string;
+
+  @IsString()
+  @IsOptional()
+  s3AccessKeyId?: string;
+
+  @IsString()
+  @IsOptional()
+  s3SecretAccessKey?: string;
+
+  @IsString()
+  @IsOptional()
+  s3ForcePathStyleRaw?: string;
+
+  @IsString()
+  @IsOptional()
+  s3PresignExpiresIn: string = '900';
+
   get isProduction(): boolean {
     return this.nodeEnv === 'production';
+  }
+
+  get isStorageConfigured(): boolean {
+    return !!this.s3Bucket;
+  }
+
+  get s3ForcePathStyle(): boolean {
+    return this.s3ForcePathStyleRaw === 'true';
+  }
+
+  get s3PresignExpiresSeconds(): number {
+    const parsed = Number(this.s3PresignExpiresIn);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 900;
   }
 
   get corsOrigins(): string[] {
@@ -99,26 +142,37 @@ class Env {
   }
 }
 
-export const env: Env = plainToInstance(Env, {
-  dbURL: process.env.DATABASE_URL,
-  jwtSecret: process.env.JWT_SECRET,
-  jwtRefreshSecret: process.env.JWT_REFRESH_SECRET,
-  jwtResetSecret: process.env.JWT_RESET_SECRET,
-  jwtAccessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN,
-  jwtRefreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN,
-  jwtResetExpiresIn: process.env.JWT_RESET_EXPIRES_IN,
-  resend: process.env.RESEND_API_KEY,
-  mapboxToken: process.env.MAPBOX_TOKEN,
-  emailFrom: process.env.EMAIL_FROM,
-  emailTo: process.env.EMAIL_TO,
-  frontUrl: process.env.FRONT_URL,
-  corsOriginsRaw: process.env.CORS_ORIGINS,
-  nodeEnv: process.env.NODE_ENV,
-  port: process.env.PORT,
-  redisHost: process.env.REDIS_HOST,
-  redisPort: process.env.REDIS_PORT,
-  redisPassword: process.env.REDIS_PASSWORD,
-}, { exposeUnsetFields: false });
+export const env: Env = plainToInstance(
+  Env,
+  {
+    dbURL: process.env.DATABASE_URL,
+    jwtSecret: process.env.JWT_SECRET,
+    jwtRefreshSecret: process.env.JWT_REFRESH_SECRET,
+    jwtResetSecret: process.env.JWT_RESET_SECRET,
+    jwtAccessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN,
+    jwtRefreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN,
+    jwtResetExpiresIn: process.env.JWT_RESET_EXPIRES_IN,
+    resend: process.env.RESEND_API_KEY,
+    mapboxToken: process.env.MAPBOX_TOKEN,
+    emailFrom: process.env.EMAIL_FROM,
+    emailTo: process.env.EMAIL_TO,
+    frontUrl: process.env.FRONT_URL,
+    corsOriginsRaw: process.env.CORS_ORIGINS,
+    nodeEnv: process.env.NODE_ENV,
+    port: process.env.PORT,
+    redisHost: process.env.REDIS_HOST,
+    redisPort: process.env.REDIS_PORT,
+    redisPassword: process.env.REDIS_PASSWORD,
+    s3Bucket: process.env.S3_BUCKET,
+    s3Region: process.env.S3_REGION,
+    s3Endpoint: process.env.S3_ENDPOINT,
+    s3AccessKeyId: process.env.S3_ACCESS_KEY_ID,
+    s3SecretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
+    s3ForcePathStyleRaw: process.env.S3_FORCE_PATH_STYLE,
+    s3PresignExpiresIn: process.env.S3_PRESIGN_EXPIRES,
+  },
+  { exposeUnsetFields: false },
+);
 
 const errors = validateSync(env, { skipMissingProperties: false });
 

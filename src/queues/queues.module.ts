@@ -7,6 +7,8 @@ import { GeocodeProcessor } from './geocode.processor';
 import { GeocodeQueue } from './geocode.queue';
 import { MailProcessor } from './mail.processor';
 import { MailQueue } from './mail.queue';
+import { ReportsProcessor } from './reports.processor';
+import { ReportsQueue } from './reports.queue';
 
 @Module({
   imports: [
@@ -21,15 +23,18 @@ import { MailQueue } from './mail.queue';
     // registra as filas
     BullModule.registerQueue({ name: 'mail' }),
     BullModule.registerQueue({ name: 'geocode' }),
+    BullModule.registerQueue({ name: 'reports' }),
   ],
   providers: [
     MailProcessor,
     MailQueue,
     GeocodeQueue,
     GeocodeProcessor,
+    ReportsQueue,
+    ReportsProcessor,
     MapboxService,
     CityGeoService,
   ],
-  exports: [MailQueue, GeocodeQueue],
+  exports: [MailQueue, GeocodeQueue, ReportsQueue],
 })
 export class QueuesModule {}

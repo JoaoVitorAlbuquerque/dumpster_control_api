@@ -4,7 +4,13 @@ import { Prisma } from '@prisma/client';
 import { TenantContextService } from '../tenant/tenant-context.service';
 
 /** Models that carry a tenant_id and must never leak across tenants. */
-const SCOPED_MODELS = new Set(['Account', 'Request', 'RefreshToken', 'AuditLog']);
+const SCOPED_MODELS = new Set([
+  'Account',
+  'Request',
+  'RefreshToken',
+  'AuditLog',
+  'Report',
+]);
 
 /** Operations whose `where` clause is filtered by tenant. */
 const WHERE_OPERATIONS = new Set([
@@ -31,7 +37,9 @@ const WHERE_OPERATIONS = new Set([
  * Note: raw queries ($queryRaw/$executeRaw) are NOT intercepted here and must scope
  * tenant manually.
  */
-export function createTenantScopeExtension(tenantContext: TenantContextService) {
+export function createTenantScopeExtension(
+  tenantContext: TenantContextService,
+) {
   return Prisma.defineExtension({
     name: 'tenant-scope',
     query: {
