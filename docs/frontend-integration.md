@@ -1,0 +1,398 @@
+# Prompt — Integração do Front-end com a API (Plataforma Municipal Multi-tenant)
+
+## Contexto
+
+A API (NestJS) evoluiu de um sistema single-tenant de caçambas para uma **plataforma
+SaaS multi-tenant** de gestão municipal. Você vai atualizar o front-end para consumir as
+novas capacidades: **multi-tenancy, RBAC, refresh tokens, gestão de ativos, relatórios
+assíncronos, catálogo de serviços, ordens de serviço com workflow configurável e portal
+do cidadão**. A documentação viva (fonte da verdade) está no **Swagger em `GET /docs`**.
+
+---
+
+## 1. Convenções globais (valem para TUDO)
+
+**Base URL:** configurável por env (`VITE_API_URL`).
+
+**Autenticação:** JWT Bearer. Envie `Authorization: Bearer <accessToken>` em todas as
+rotas protegidas.
+
+- Payload do access token: `{ sub: accountId, tenantId, role }`. Decodifique no cliente
+  para saber o papel do usuário e montar a navegação (mas **nunca confie nele para
+  segurança** — a API valida).
+- Access token expira em **15min**; refresh token em **7 dias** (rotativo, uso único).
+
+**Multi-tenant — header `x-tenant`:** obrigatório em **todas as rotas públicas**
+(`@IsPublic`) para identificar a prefeitura. Valor = **slug** do tenant
+(ex.: `moreira-sales`). Rotas autenticadas resolvem o tenant pelo JWT, então `x-tenant`
+é dispensável nelas (mas enviar não atrapalha). **Regra prática:** no fluxo público
+(login, cadastro, portal do cidadão, solicitação pública, consulta por protocolo) você
+DEVE enviar `x-tenant`.
+
+**Correlation id (opcional):** você pode enviar `x-correlation-id`; a API devolve no
+header da resposta. Útil para rastrear erros em suporte.
+
+**Rate limiting:** global 100 req/min; rotas de `auth/*` são 10 req/min. Trate
+`429 Too Many Requests` com backoff/mensagem amigável.
+
+**Paginação:** endpoints de listagem aceitam `?page=1&limit=20` e retornam
+`{ data: [...], totalCount: number }`. Calcule as páginas com `totalCount`.
+
+**Formato de erro:** JSON padronizado do Nest — `{ statusCode, message, error }`
+(`message` pode ser string ou array de strings de validação). Trate `401`
+(deslogar/refresh), `403` (sem permissão → esconder/negar), `400` (validação → exibir
+mensagens), `404`, `409` (conflito, ex.: e-mail/protocolo já usado).
+
+**CORS:** a origem do front precisa estar na allowlist do backend (`CORS_ORIGINS`).
+Headers liberados: `Content-Type, Authorization, x-tenant, x-correlation-id`.
+
+### Enums (use para selects, labels e badges)
+
+| Enum                      | Valores                                                                        |
+| ------------------------- | ------------------------------------------------------------------------------ |
+| **Role**                  | `SUPER_ADMIN`, `ADMIN`, `OPERATOR`, `USER`                                      |
+| **Priority**              | `LOW`, `HIGH`                                                                   |
+| **Status** (solicitações) | `REQUESTED`, `UNDER_REVIEW`, `APPROVED`, `DELIVERED`, `COMPLETED`, `CANCELLED`  |
+| **Activity**              | `CLEANING`, `TREE`, `CONSTRUCTION`, `GROUND`                                    |
+| **ReportType**            | `REQUESTS_EXCEL`, `APPROVED_PDF`                                                |
+| **ReportStatus**          | `PENDING`, `PROCESSING`, `DONE`, `FAILED`                                       |
+| **AssetKind**             | `DUMPSTER`, `VEHICLE`, `MACHINE`, `EQUIPMENT`                                   |
+| **AssetStatus**           | `AVAILABLE`, `IN_USE`, `MAINTENANCE`, `INACTIVE`                                |
+| **AttachmentKind**        | `PHOTO`, `DOCUMENT`                                                             |
+| **WorkflowStateCategory** | `OPEN`, `IN_PROGRESS`, `DONE`, `CANCELLED`                                      |
+
+---
+
+## 2. Autenticação e sessão (mudou — refresh tokens)
+
+Todas em `/auth`, **públicas**, exigem `x-tenant`.
+
+| Método | Rota                    | Body                    | Retorno                                                        |
+| ------ | ----------------------- | ----------------------- | ------------------------------------------------------------- |
+| POST   | `/auth/sign-in`         | `{ email, password }`   | `{ accessToken, refreshToken }`                               |
+| POST   | `/auth/sign-up`         | `{ name, cpf, email, password }` | `{ accessToken, refreshToken }` (sempre cria papel `USER`)|
+| POST   | `/auth/refresh`         | `{ refreshToken }`      | `{ accessToken, refreshToken }` (**novo par** — o antigo é revogado) |
+| POST   | `/auth/logout`          | `{ refreshToken }`      | `{ ok: true }`                                                |
+| POST   | `/auth/forgot-password` | `{ email }`             | `{ ok: true }` (sempre ok; e-mail enviado se existir)         |
+| POST   | `/auth/reset-password`  | `{ token, newPassword }`| `{ ok: true }`                                                |
+
+**Implemente no cliente HTTP:**
+
+1. Guarde `accessToken` (memória) e `refreshToken` (storage seguro).
+2. **Interceptor de request:** injeta `Authorization` e, no fluxo público, `x-tenant`.
+3. **Interceptor de response 401:** chame `/auth/refresh` **uma vez**, troque o par de
+   tokens, refaça a request original. Como o refresh é **rotativo e de uso único**,
+   serialize refreshes concorrentes (fila/mutex) para não invalidar o token. Se o
+   refresh falhar → logout.
+4. Logout deve chamar `/auth/logout` com o refresh atual.
+5. A rota de reset é aberta pelo link `${FRONT_URL}/reset-password?token=...` (a tela lê
+   `token` da query).
+
+---
+
+## 3. Matriz de papéis → telas (RBAC)
+
+| Área                                          | USER (cidadão) | OPERATOR | ADMIN | SUPER_ADMIN |
+| --------------------------------------------- | :------------: | :------: | :---: | :---------: |
+| Portal do cidadão (público)                   |       ✅       |    ✅    |  ✅   |     ✅      |
+| Minhas solicitações                           |       ✅       |    ✅    |  ✅   |     ✅      |
+| Gestão de solicitações / analytics / relatórios |       —        |    ✅    |  ✅   |     ✅      |
+| Ativos (assets) + anexos                      |       —        |    ✅    |  ✅   |     ✅      |
+| Categorias de ativos                          |       —        |    —     |  ✅   |     ✅      |
+| Serviços / Workflows                          |       —        |    —     |  ✅   |     ✅      |
+| Ordens de serviço                             |       —        |    ✅    |  ✅   |     ✅      |
+| Gestão de tenants (prefeituras)               |       —        |    —     |   —   |     ✅      |
+
+Monte a navegação a partir do `role` do JWT. `403` da API = fallback de segurança.
+
+---
+
+## 4. Tenants — onboarding de prefeituras (NOVO, só `SUPER_ADMIN`)
+
+`/tenants`, autenticado, `@Roles(SUPER_ADMIN)`.
+
+| Método | Rota           | Observações                             |
+| ------ | -------------- | --------------------------------------- |
+| POST   | `/tenants`     | cria prefeitura **+ admin inicial**     |
+| GET    | `/tenants`     | lista                                   |
+| GET    | `/tenants/:id` | detalhe                                 |
+| PATCH  | `/tenants/:id` | atualiza                                |
+| DELETE | `/tenants/:id` | **desativa** (soft)                     |
+
+**Body de criação:**
+
+```json
+{
+  "slug": "moreira-sales",
+  "name": "Prefeitura de Moreira Sales",
+  "cnpj": "00.000.000/0001-00",
+  "config": { "cityGeoJson": {} },
+  "adminName": "Fulano",
+  "adminEmail": "admin@pref.gov.br",
+  "adminCpf": "000.000.000-00",
+  "adminPassword": "senhaForte8+"
+}
+```
+
+- `slug`: só `[a-z0-9-]`.
+- `config`: opcional — polígono da cidade para o geocode (`cityGeoJson`).
+- Bloco `admin*`: administrador inicial provisionado junto com a prefeitura.
+
+**Telas:** lista de prefeituras (slug, nome, ativo/inativo); formulário de criação com
+bloco "Administrador inicial"; edição; ação desativar. O `slug` é o valor que o front
+daquela prefeitura usará em `x-tenant`.
+
+---
+
+## 5. Ativos (NOVO) — `/assets` e `/asset-categories`
+
+### Categorias — `/asset-categories` (`@Roles(ADMIN)`)
+
+CRUD simples: `POST` `{ name, description? }`, `GET`, `GET /:id`, `PATCH /:id`,
+`DELETE /:id`.
+
+### Ativos — `/assets` (`@Roles(ADMIN, OPERATOR)`)
+
+| Método | Rota                                                    | Descrição                                    |
+| ------ | ------------------------------------------------------- | -------------------------------------------- |
+| POST   | `/assets`                                               | cria ativo (com atributos do tipo)           |
+| GET    | `/assets?kind=&status=&categoryId=&search=&page=&limit=`| lista paginada c/ filtros                    |
+| GET    | `/assets/:id`                                           | detalhe (extensão do tipo + anexos + histórico)|
+| GET    | `/assets/:id/events`                                    | histórico de eventos                         |
+| GET    | `/assets/:id/attachments`                               | anexos (com URLs de download)                |
+| PATCH  | `/assets/:id`                                           | atualiza (gera eventos de histórico)         |
+| DELETE | `/assets/:id`                                           | desativa (soft)                              |
+
+**Body de criação (modelo híbrido — envie só o bloco do `kind`):**
+
+```json
+{
+  "kind": "VEHICLE",
+  "code": "VEIC-001",
+  "name": "Caminhão basculante",
+  "categoryId": "uuid?",
+  "status": "AVAILABLE?",
+  "latitude": -23.9,
+  "longitude": -52.0,
+  "responsibleId": "uuid?",
+  "description": "…?",
+  "vehicle": { "plate": "", "brand": "", "model": "", "year": 2020, "fuelType": "", "odometer": 0 },
+  "machine": { "manufacturer": "", "serialNumber": "", "hourMeter": 0 },
+  "dumpster": { "capacityM3": 5, "sizeLabel": "5m³" }
+}
+```
+
+**Telas:** listagem com filtros (tipo, status, categoria, busca) e badges de status;
+formulário dinâmico cujos campos mudam conforme `kind`; página de detalhe com abas
+**Dados / Anexos / Histórico**; mapa opcional (lat/lng).
+
+### Upload de anexos — fluxo S3 pre-signed (3 passos, importante)
+
+1. **Pedir URL:** `POST /assets/:id/attachments/upload-url` com
+   `{ kind, filename, contentType }` → retorna `{ uploadUrl, storageKey, ... }`.
+2. **Enviar ao S3:** `PUT` do arquivo **direto na `uploadUrl`** (sem `Authorization`,
+   com header `Content-Type` igual ao informado). Não passa pela API.
+3. **Confirmar:** `POST /assets/:id/attachments` com
+   `{ kind, storageKey, filename, contentType, size? }` → registra o anexo.
+
+Download: `GET /assets/attachments/:attachmentId/download-url` → `{ downloadUrl }`
+(pre-signed, temporário). Sempre buscar na hora de baixar.
+
+> ⚠️ Storage exige S3 configurado no backend. Sem isso, esses endpoints retornam erro
+> claro — trate exibindo "upload indisponível".
+
+---
+
+## 6. Relatórios assíncronos (NOVO) — `/reports` (`@Roles(ADMIN, OPERATOR)`)
+
+Substitui/complementa os exports síncronos. Fluxo com **polling**:
+
+1. **Solicitar:** `POST /reports` com `{ type, filters? }` → **HTTP 202**
+   `{ id, type, status: "PENDING" }`.
+   - `REQUESTS_EXCEL` → `filters: { startDate, endDate, status }`
+   - `APPROVED_PDF` → `filters: { ids: string[] }`
+2. **Consultar:** `GET /reports/:id` →
+   `{ id, type, status, filename, error, createdAt, updatedAt, downloadUrl? }`. Faça
+   polling (ex.: a cada 2–3s) enquanto `status ∈ {PENDING, PROCESSING}`.
+3. Quando `status === "DONE"`, use `downloadUrl` (pre-signed) para baixar. Se `FAILED`,
+   mostre `error`.
+
+**Tela:** botão "Gerar relatório" → modal de filtros → item na lista de relatórios com
+badge de status atualizando → botão "Baixar" quando pronto.
+
+> Os exports **síncronos** legados ainda existem em `/requests/export/excel`,
+> `/requests/approved/pdf`, `/requests/abuse/export` (retornam o arquivo direto como
+> blob). Prefira o fluxo assíncrono para relatórios pesados.
+
+---
+
+## 7. Serviços e Workflows (NOVO, `@Roles(ADMIN)`)
+
+### Serviços — `/services`
+
+CRUD. **Body de criação:**
+
+```json
+{
+  "code": "coleta-entulho",
+  "name": "Coleta de entulho",
+  "description": "…?",
+  "category": "…?",
+  "workflowId": "uuid?",
+  "allowsCitizenRequest": true
+}
+```
+
+- `workflowId`: se omitido, usa/gera o workflow padrão.
+- `allowsCitizenRequest`: se `true`, o serviço aparece no portal do cidadão.
+- `PATCH /services/:id` aceita `{ name?, description?, category?, allowsCitizenRequest?, isActive? }`.
+
+### Workflows — `/workflows`
+
+`POST` (criar), `GET` (listar), `GET /:id` (detalhe com estados). **Body de criação
+(estados + transições configuráveis):**
+
+```json
+{
+  "name": "Fluxo de coleta",
+  "isDefault": false,
+  "states": [
+    { "key": "solicitacao", "name": "Solicitação", "order": 0, "isInitial": true, "category": "OPEN" },
+    { "key": "execucao", "name": "Execução", "order": 1, "category": "IN_PROGRESS" },
+    { "key": "finalizacao", "name": "Finalização", "order": 2, "isFinal": true, "category": "DONE" }
+  ],
+  "transitions": [
+    { "fromKey": "solicitacao", "toKey": "execucao", "allowedRoles": ["ADMIN", "OPERATOR"] },
+    { "fromKey": "execucao", "toKey": "finalizacao", "allowedRoles": ["ADMIN", "OPERATOR"] }
+  ]
+}
+```
+
+Regras: exatamente **1 estado `isInitial`** e **≥1 `isFinal`**; as `key` são referências
+internas para as transições. Cada tenant recebe automaticamente um **workflow padrão**
+("Fluxo padrão") na 1ª criação de serviço: Solicitação → Triagem → Aprovação →
+Agendamento → Execução → Finalização (+ Cancelado).
+
+**Telas:** CRUD de serviços (toggle "aceita solicitação do cidadão"); editor visual de
+workflow (lista de estados com ordem/flags + matriz de transições com papéis
+permitidos). Para desenhar o board/kanban de OS, consuma `GET /workflows/:id` e ordene
+os estados por `order`.
+
+---
+
+## 8. Ordens de Serviço (NOVO) — `/service-orders` (`@Roles(ADMIN, OPERATOR)`)
+
+| Método | Rota                                                        | Body                     | Descrição                            |
+| ------ | ----------------------------------------------------------- | ------------------------ | ------------------------------------ |
+| POST   | `/service-orders`                                           | `CreateServiceOrder`     | abre OS                              |
+| GET    | `/service-orders?serviceId=&stateId=&assignedToId=&page=&limit=` | —                    | lista paginada                       |
+| GET    | `/service-orders/:id`                                       | —                        | detalhe (estado atual + timeline)    |
+| PATCH  | `/service-orders/:id/assign`                                | `{ assignedToId }`       | atribui a um operador                |
+| PATCH  | `/service-orders/:id/transition`                            | `{ toStateId, note? }`   | muda de estado (validado pelo workflow)|
+
+**Body de abertura:**
+
+```json
+{
+  "serviceId": "uuid",
+  "requesterName": "Fulano",
+  "requesterContact": "…?",
+  "requesterCpf": "…?",
+  "requesterEmail": "…?",
+  "address": "…?",
+  "latitude": -23.9,
+  "longitude": -52.0,
+  "priority": "LOW?",
+  "description": "…?"
+}
+```
+
+**Detalhe (`GET /:id`) retorna** o pedido + `service {id,name}`, `assignedTo {id,name}`,
+`currentState { id, name, category, isInitial, isFinal, order }` e `events[]` (timeline)
+com `fromState`/`toState` já resolvidos.
+
+**Transições:** só ofereça no UI os destinos válidos a partir do `currentState` (busque
+as transições do workflow do serviço via `GET /workflows/:id`). A API rejeita transição
+inválida (`400`) ou papel não autorizado (`403`). Ao chegar num estado `category: "DONE"`,
+a OS marca `completedAt`.
+
+**Telas:** board/kanban por estado (colunas = estados do workflow ordenados) **ou**
+tabela com filtros; página de detalhe com timeline, botão "Atribuir" (select de
+operadores) e botão "Avançar status" (mostra só transições permitidas + campo `note`).
+
+---
+
+## 9. Portal do Cidadão (NOVO, **público**, exige `x-tenant`) — `/public`
+
+| Método | Rota                                        | Body                                                                                     | Retorno                        |
+| ------ | ------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------ |
+| GET    | `/public/services`                          | —                                                                                        | catálogo de serviços com `allowsCitizenRequest` (`[{ id, code, name, description, category }]`) |
+| POST   | `/public/service-orders`                    | `{ serviceId, name, contact?, cpf?, email?, address?, latitude?, longitude?, description? }` | `{ protocol, status }`     |
+| GET    | `/public/service-orders/:protocol`          | —                                                                                        | andamento + timeline (abaixo)  |
+| POST   | `/public/service-orders/:protocol/rating`   | `{ rating: 1..5, comment? }`                                                              | `{ ok: true }`                 |
+
+**Consulta por protocolo retorna:**
+
+```json
+{
+  "protocol": "OSAB12",
+  "service": "Coleta de entulho",
+  "status": "Triagem",
+  "statusCategory": "OPEN",
+  "requesterName": "…",
+  "address": "…",
+  "scheduledFor": null,
+  "completedAt": null,
+  "rating": null,
+  "canRate": false,
+  "createdAt": "…",
+  "timeline": [{ "at": "…", "state": "Solicitação", "note": null }]
+}
+```
+
+Só habilite o formulário de avaliação quando `canRate === true` (OS finalizada e ainda
+sem nota).
+
+**Telas públicas:** catálogo de serviços da prefeitura → formulário de solicitação
+(mostra o **protocolo** ao final, oriente a guardar) → "Acompanhar por protocolo"
+(timeline + status) → avaliação (estrelas 1–5 + comentário). Também existe a solicitação
+pública de caçamba legada em `POST /requests/public` e consulta em
+`GET /requests/:protocol/protocol`.
+
+---
+
+## 10. Solicitações de caçamba (EXISTENTE, mudou o RBAC/tenant)
+
+Continua em `/requests`, mas agora: rotas de gestão exigem `@Roles(ADMIN, OPERATOR)`;
+`DELETE /requests/:id` exige `ADMIN`; a criação pública (`POST /requests/public`) e a
+consulta por protocolo (`GET /requests/:protocol/protocol`) exigem `x-tenant`. Endpoints
+de staff relevantes: `GET /requests` (filtros `startDate,endDate,status,accountId,page,limit`),
+`/requests/analytics?bucket=day|week|month`, `/requests/map/delivered`,
+`/requests/abuse?year=`, `PATCH /requests/:id`, `PATCH /requests/:id/soft-delete`.
+**Ajuste no front:** ocultar ações de gestão para `USER` e garantir `x-tenant` no fluxo
+público.
+
+---
+
+## 11. Observabilidade (infra — normalmente não é consumido pelo front)
+
+- `GET /health` (liveness) e `GET /health/ready` (readiness) — usados por load
+  balancer/orquestrador.
+- `GET /metrics` — formato Prometheus, para scraping interno.
+
+Não precisam de UI, mas ficam registrados para conhecimento.
+
+---
+
+## 12. Checklist de implementação no front
+
+- [ ] Camada HTTP com interceptors: `Authorization`, `x-tenant` (público), refresh 401 com fila.
+- [ ] Store de sessão: `accessToken`, `refreshToken`, `role`, `tenantId` (do JWT).
+- [ ] Resolução de tenant no fluxo público (slug via subdomínio, env ou seletor) → `x-tenant`.
+- [ ] Guarda de rotas por `role` (matriz da seção 3).
+- [ ] Componentes utilitários: paginação `{data,totalCount}`, badges de enums, tratamento `400/401/403/409/429`.
+- [ ] Fluxo de upload S3 em 3 passos (ativos).
+- [ ] Polling de relatórios assíncronos + download por `downloadUrl`.
+- [ ] Board/timeline de OS dirigido pelo workflow (`GET /workflows/:id`).
+- [ ] Telas novas: Tenants, Ativos+Anexos, Categorias, Serviços, Workflows, Ordens de Serviço, Portal do Cidadão.
+- [ ] Referência final sempre no **Swagger `/docs`**.

@@ -116,7 +116,9 @@ export class AssignServiceOrderDto {
 }
 
 export class TransitionServiceOrderDto {
-  @ApiProperty({ description: 'Estado de destino (deve haver transição válida).' })
+  @ApiProperty({
+    description: 'Estado de destino (deve haver transição válida).',
+  })
   @IsUUID()
   toStateId: string;
 

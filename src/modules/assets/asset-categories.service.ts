@@ -30,7 +30,9 @@ export class AssetCategoriesService {
       });
     } catch (error: any) {
       if (error?.code === 'P2002') {
-        throw new ConflictException('A category with this name already exists.');
+        throw new ConflictException(
+          'A category with this name already exists.',
+        );
       }
       throw error;
     }

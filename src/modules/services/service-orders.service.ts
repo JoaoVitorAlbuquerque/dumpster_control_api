@@ -10,8 +10,8 @@ import {
 import { Role, ServiceOrderEventType } from '@prisma/client';
 
 import { PrismaService } from 'src/shared/database/prisma.service';
-import { DomainEventBus } from 'src/shared/events/event-bus.service';
 import { DomainEventName } from 'src/shared/events/domain-events';
+import { DomainEventBus } from 'src/shared/events/event-bus.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
 import {
   AssignServiceOrderDto,
@@ -150,9 +150,7 @@ export class ServiceOrdersService {
       this.prisma.client.serviceOrder.count({ where }),
     ]);
 
-    const stateMap = await this.getStatesMap(
-      orders.map((o) => o.workflowId),
-    );
+    const stateMap = await this.getStatesMap(orders.map((o) => o.workflowId));
 
     const data = orders.map((o) => ({
       ...o,
@@ -183,8 +181,8 @@ export class ServiceOrdersService {
       currentState: stateMap.get(order.currentStateId) ?? null,
       events: order.events.map((e) => ({
         ...e,
-        fromState: e.fromStateId ? stateMap.get(e.fromStateId) ?? null : null,
-        toState: e.toStateId ? stateMap.get(e.toStateId) ?? null : null,
+        fromState: e.fromStateId ? (stateMap.get(e.fromStateId) ?? null) : null,
+        toState: e.toStateId ? (stateMap.get(e.toStateId) ?? null) : null,
       })),
     };
   }
@@ -222,7 +220,11 @@ export class ServiceOrdersService {
     return this.findOne(id);
   }
 
-  async transition(id: string, dto: TransitionServiceOrderDto, userId?: string) {
+  async transition(
+    id: string,
+    dto: TransitionServiceOrderDto,
+    userId?: string,
+  ) {
     const order = await this.loadOrder(id);
 
     const transition = await this.prisma.client.workflowTransition.findFirst({
@@ -245,9 +247,7 @@ export class ServiceOrdersService {
       transition.allowedRoles.length > 0 &&
       (!role || !transition.allowedRoles.includes(role))
     ) {
-      throw new ForbiddenException(
-        'Your role cannot perform this transition.',
-      );
+      throw new ForbiddenException('Your role cannot perform this transition.');
     }
 
     const toState = await this.prisma.client.workflowState.findUnique({
@@ -327,7 +327,7 @@ export class ServiceOrdersService {
         )
         .map((e) => ({
           at: e.createdAt,
-          state: e.toStateId ? stateMap.get(e.toStateId)?.name ?? null : null,
+          state: e.toStateId ? (stateMap.get(e.toStateId)?.name ?? null) : null,
           note: e.note,
         })),
     };

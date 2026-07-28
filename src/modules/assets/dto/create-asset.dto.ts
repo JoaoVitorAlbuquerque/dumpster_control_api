@@ -37,7 +37,9 @@ export class CreateAssetDto {
   @IsEnum(AssetKind)
   kind: AssetKind;
 
-  @ApiProperty({ description: 'Código/identificador único do ativo no tenant.' })
+  @ApiProperty({
+    description: 'Código/identificador único do ativo no tenant.',
+  })
   @IsString()
   @IsNotEmpty()
   code: string;

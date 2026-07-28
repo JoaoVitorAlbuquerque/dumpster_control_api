@@ -14,7 +14,9 @@ import {
 } from 'class-validator';
 
 export class WorkflowStateDto {
-  @ApiProperty({ description: 'Chave temporária para referência nas transições.' })
+  @ApiProperty({
+    description: 'Chave temporária para referência nas transições.',
+  })
   @IsString()
   @IsNotEmpty()
   key: string;

@@ -42,10 +42,7 @@ export class PublicServiceOrdersController {
 
   @ApiOperation({ summary: 'Avalia o atendimento após a finalização.' })
   @Post('service-orders/:protocol/rating')
-  rate(
-    @Param('protocol') protocol: string,
-    @Body() dto: RateServiceOrderDto,
-  ) {
+  rate(@Param('protocol') protocol: string, @Body() dto: RateServiceOrderDto) {
     return this.orders.rate(protocol, dto);
   }
 }
