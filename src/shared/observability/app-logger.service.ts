@@ -14,12 +14,15 @@ type LogLevel = 'info' | 'warn' | 'error' | 'debug';
 export class AppLogger implements LoggerService {
   constructor(private readonly tenantContext: TenantContextService) {}
 
-  private write(level: LogLevel, message: unknown, meta?: Record<string, unknown>) {
+  private write(
+    level: LogLevel,
+    message: unknown,
+    meta?: Record<string, unknown>,
+  ) {
     const entry = {
       level,
       time: new Date().toISOString(),
-      message:
-        typeof message === 'string' ? message : JSON.stringify(message),
+      message: typeof message === 'string' ? message : JSON.stringify(message),
       correlationId: this.tenantContext.correlationId,
       tenantId: this.tenantContext.tenantId,
       ...meta,

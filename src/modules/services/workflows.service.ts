@@ -17,13 +17,51 @@ const DEFAULT_WORKFLOW: CreateWorkflowDto = {
   name: 'Fluxo padrão',
   isDefault: true,
   states: [
-    { key: 'solicitacao', name: 'Solicitação', order: 0, isInitial: true, category: WorkflowStateCategory.OPEN },
-    { key: 'triagem', name: 'Triagem', order: 1, category: WorkflowStateCategory.OPEN },
-    { key: 'aprovacao', name: 'Aprovação', order: 2, category: WorkflowStateCategory.OPEN },
-    { key: 'agendamento', name: 'Agendamento', order: 3, category: WorkflowStateCategory.IN_PROGRESS },
-    { key: 'execucao', name: 'Execução', order: 4, category: WorkflowStateCategory.IN_PROGRESS },
-    { key: 'finalizacao', name: 'Finalização', order: 5, isFinal: true, category: WorkflowStateCategory.DONE },
-    { key: 'cancelado', name: 'Cancelado', order: 6, isFinal: true, category: WorkflowStateCategory.CANCELLED },
+    {
+      key: 'solicitacao',
+      name: 'Solicitação',
+      order: 0,
+      isInitial: true,
+      category: WorkflowStateCategory.OPEN,
+    },
+    {
+      key: 'triagem',
+      name: 'Triagem',
+      order: 1,
+      category: WorkflowStateCategory.OPEN,
+    },
+    {
+      key: 'aprovacao',
+      name: 'Aprovação',
+      order: 2,
+      category: WorkflowStateCategory.OPEN,
+    },
+    {
+      key: 'agendamento',
+      name: 'Agendamento',
+      order: 3,
+      category: WorkflowStateCategory.IN_PROGRESS,
+    },
+    {
+      key: 'execucao',
+      name: 'Execução',
+      order: 4,
+      category: WorkflowStateCategory.IN_PROGRESS,
+    },
+    {
+      key: 'finalizacao',
+      name: 'Finalização',
+      order: 5,
+      isFinal: true,
+      category: WorkflowStateCategory.DONE,
+    },
+    {
+      key: 'cancelado',
+      name: 'Cancelado',
+      order: 6,
+      isFinal: true,
+      category: WorkflowStateCategory.CANCELLED,
+    },
   ],
   transitions: [
     { fromKey: 'solicitacao', toKey: 'triagem', allowedRoles: STAFF },
@@ -68,7 +106,9 @@ export class WorkflowsService {
       });
     } catch (error: any) {
       if (error?.code === 'P2002') {
-        throw new ConflictException('A workflow with this name already exists.');
+        throw new ConflictException(
+          'A workflow with this name already exists.',
+        );
       }
       throw error;
     }

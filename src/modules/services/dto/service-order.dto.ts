@@ -4,7 +4,6 @@ import {
   IsEnum,
   IsInt,
   IsNotEmpty,
-  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
@@ -37,20 +36,13 @@ export class CreateServiceOrderDto {
   @IsString()
   requesterEmail?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    description:
+      'Endereço digitado. É geocodificado em background (Mapbox): as coordenadas e o endereço padronizado são preenchidos automaticamente.',
+  })
   @IsOptional()
   @IsString()
   address?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  latitude?: number;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  longitude?: number;
 
   @ApiPropertyOptional({ enum: Priority })
   @IsOptional()
@@ -88,20 +80,13 @@ export class PublicCreateServiceOrderDto {
   @IsString()
   email?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    description:
+      'Endereço digitado pelo cidadão. É geocodificado em background (Mapbox): as coordenadas e o endereço padronizado são preenchidos automaticamente.',
+  })
   @IsOptional()
   @IsString()
   address?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  latitude?: number;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsNumber()
-  longitude?: number;
 
   @ApiPropertyOptional()
   @IsOptional()

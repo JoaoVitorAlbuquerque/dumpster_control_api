@@ -4,6 +4,7 @@ import { BadRequestException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Role } from '@prisma/client';
 
+import { GeocodeQueue } from 'src/queues/geocode.queue';
 import { PrismaService } from 'src/shared/database/prisma.service';
 import { DomainEventBus } from 'src/shared/events/event-bus.service';
 import { ExternalEventPublisher } from 'src/shared/events/external-event-publisher';
@@ -30,7 +31,11 @@ describe('Service orders workflow (integration)', () => {
     new ExternalEventPublisher(logger),
     logger,
   );
-  const orders = new ServiceOrdersService(prisma, ctx, eventBus);
+  // Geocoding is asynchronous and irrelevant here: a stub keeps the test off Redis.
+  const geocodeQueue = {
+    enqueueServiceOrder: jest.fn().mockResolvedValue(undefined),
+  } as unknown as GeocodeQueue;
+  const orders = new ServiceOrdersService(prisma, ctx, eventBus, geocodeQueue);
 
   let tenantId: string;
 
@@ -57,7 +62,9 @@ describe('Service orders workflow (integration)', () => {
 
       const initial = workflow.states.find((s) => s.isInitial)!;
       const triagem = workflow.states.find((s) => s.name === 'Triagem')!;
-      const finalizacao = workflow.states.find((s) => s.name === 'Finalização')!;
+      const finalizacao = workflow.states.find(
+        (s) => s.name === 'Finalização',
+      )!;
 
       const service = await services.create({
         code: `svc-${randomUUID().slice(0, 8)}`,
@@ -97,6 +104,7 @@ describe('Service orders workflow (integration)', () => {
         serviceId: service.id,
         name: 'Cidadão',
         contact: '99999999',
+        address: 'Rua Principal, 100',
       });
 
       expect(created.protocol).toMatch(/^OS/);
@@ -105,6 +113,53 @@ describe('Service orders workflow (integration)', () => {
       expect(tracked.service).toBe('Coleta');
       expect(tracked.status).toBe('Solicitação');
       expect(tracked.canRate).toBe(false);
+    });
+  });
+
+  it('queues geocoding for the typed address instead of taking coordinates', async () => {
+    await run(async () => {
+      const service = await services.create({
+        code: `svc-${randomUUID().slice(0, 8)}`,
+        name: 'Poda',
+        allowsCitizenRequest: true,
+      });
+
+      const order = await orders.create({
+        serviceId: service.id,
+        requesterName: 'Fulano',
+        address: 'Av. Brasil, 500',
+      });
+
+      // Coordinates start empty and the row is queued for resolution.
+      expect(order.address).toBe('Av. Brasil, 500');
+      expect(order.geocodeStatus).toBe('PENDING');
+      expect(order.latitude).toBeNull();
+      expect(order.addressFormatted).toBeNull();
+
+      expect(geocodeQueue.enqueueServiceOrder).toHaveBeenCalledWith(
+        order.id,
+        'Av. Brasil, 500',
+        tenantId,
+      );
+
+      // Not geocoded yet -> not on the map.
+      const onMap = await orders.findForMap();
+      expect(onMap.some((o) => o.id === order.id)).toBe(false);
+    });
+  });
+
+  it('omits orders without an address from the geocode queue', async () => {
+    await run(async () => {
+      (geocodeQueue.enqueueServiceOrder as jest.Mock).mockClear();
+
+      const service = await services.create({
+        code: `svc-${randomUUID().slice(0, 8)}`,
+        name: 'Sem endereço',
+      });
+
+      await orders.create({ serviceId: service.id, requesterName: 'Beltrano' });
+
+      expect(geocodeQueue.enqueueServiceOrder).not.toHaveBeenCalled();
     });
   });
 });

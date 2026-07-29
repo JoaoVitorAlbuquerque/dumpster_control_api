@@ -54,7 +54,9 @@ export class ServicesService {
   async findOne(id: string) {
     const service = await this.prisma.client.service.findFirst({
       where: { id, deletedAt: null },
-      include: { workflow: { include: { states: { orderBy: { order: 'asc' } } } } },
+      include: {
+        workflow: { include: { states: { orderBy: { order: 'asc' } } } },
+      },
     });
 
     if (!service) {
@@ -71,7 +73,9 @@ export class ServicesService {
       where: { id },
       data: {
         ...(dto.name !== undefined ? { name: dto.name } : {}),
-        ...(dto.description !== undefined ? { description: dto.description } : {}),
+        ...(dto.description !== undefined
+          ? { description: dto.description }
+          : {}),
         ...(dto.category !== undefined ? { category: dto.category } : {}),
         ...(dto.allowsCitizenRequest !== undefined
           ? { allowsCitizenRequest: dto.allowsCitizenRequest }

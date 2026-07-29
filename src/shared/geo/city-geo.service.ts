@@ -24,7 +24,10 @@ export class CityGeoService {
       this.polygons = [];
     }
 
-    console.log('[CityGeoService] default polygons loaded:', this.polygons.length);
+    console.log(
+      '[CityGeoService] default polygons loaded:',
+      this.polygons.length,
+    );
   }
 
   /** Normalizes any GeoJSON shape into a list of polygon Features. */

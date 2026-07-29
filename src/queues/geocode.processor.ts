@@ -7,7 +7,11 @@ import { CityGeoService } from 'src/shared/geo/city-geo.service';
 import { MapboxService } from 'src/shared/mapbox/mapbox.service';
 import { MetricsService } from 'src/shared/observability/metrics.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
+import { GEOCODE_SERVICE_ORDER_JOB, GeocodeJobData } from './geocode.queue';
 import { MailQueue } from './mail.queue';
+
+/** Legacy request jobs carried `requestId`; new ones carry `targetId`. */
+type GeocodeJob = Job<GeocodeJobData & { requestId?: string }>;
 
 @Processor('geocode')
 export class GeocodeProcessor extends WorkerHost {
@@ -33,25 +37,46 @@ export class GeocodeProcessor extends WorkerHost {
     this.metrics.recordQueueJob('geocode', 'failed');
   }
 
-  async process(
-    job: Job<{ requestId: string; address: string; tenantId: string }>,
-  ) {
+  async process(job: GeocodeJob) {
     const { tenantId } = job.data;
 
     // Jobs carry their tenant explicitly; run the work inside that tenant's
     // context so repository writes are correctly scoped.
-    return this.tenantContext.run({ tenantId }, () => this.handle(job));
+    return this.tenantContext.run({ tenantId }, () =>
+      job.name === GEOCODE_SERVICE_ORDER_JOB
+        ? this.handleServiceOrder(job)
+        : this.handleRequest(job),
+    );
   }
 
-  private async handle(
-    job: Job<{ requestId: string; address: string; tenantId: string }>,
-  ) {
-    const { requestId, address, tenantId } = job.data;
+  /**
+   * Resolves the address through Mapbox and validates it against the tenant's city
+   * boundary. Shared by both job types.
+   */
+  private async resolveLocation(address: string, tenantId: string) {
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { config: true },
+    });
+
+    const config = (tenant?.config ?? {}) as Record<string, any>;
+    const geo = await this.mapbox.geocode(address, config.cityName);
+    const polygons = config.cityGeoJson
+      ? CityGeoService.extractPolygons(config.cityGeoJson)
+      : undefined;
+
+    return {
+      geo,
+      insideCity: this.cityGeo.isInsideCity(geo.lng, geo.lat, polygons),
+    };
+  }
+
+  private async handleRequest(job: GeocodeJob) {
+    const { address, tenantId } = job.data;
+    const requestId = job.data.targetId ?? job.data.requestId!;
 
     try {
-      const geo = await this.mapbox.geocode(address);
-      const polygons = await this.resolveTenantPolygons(tenantId);
-      const insideCity = this.cityGeo.isInsideCity(geo.lng, geo.lat, polygons);
+      const { geo, insideCity } = await this.resolveLocation(address, tenantId);
 
       const updatedRequest = await this.requestsRepo.update({
         where: { id: requestId },
@@ -67,8 +92,6 @@ export class GeocodeProcessor extends WorkerHost {
           insideCity,
         },
       });
-
-      console.log('Geocode processed for request:', requestId);
 
       if (updatedRequest.addressFormatted) {
         this.checkAbuseAndAlert(
@@ -95,20 +118,38 @@ export class GeocodeProcessor extends WorkerHost {
     }
   }
 
-  /** Loads the tenant's city boundary from its config, falling back to the default. */
-  private async resolveTenantPolygons(
-    tenantId: string,
-  ): Promise<any[] | undefined> {
-    const tenant = await this.prisma.tenant.findUnique({
-      where: { id: tenantId },
-      select: { config: true },
-    });
+  private async handleServiceOrder(job: GeocodeJob) {
+    const { targetId, address, tenantId } = job.data;
 
-    const cityGeoJson = (tenant?.config as any)?.cityGeoJson;
+    try {
+      const { geo, insideCity } = await this.resolveLocation(address, tenantId);
 
-    return cityGeoJson
-      ? CityGeoService.extractPolygons(cityGeoJson)
-      : undefined;
+      await this.prisma.client.serviceOrder.update({
+        where: { id: targetId },
+        data: {
+          latitude: geo.lat,
+          longitude: geo.lng,
+          addressFormatted: geo.formatted,
+          geocodeStatus: 'DONE',
+          geocodeProvider: 'MAPBOX',
+          geocodeRelevance: geo.relevance ?? undefined,
+          geocodedAt: new Date(),
+          geocodeError: null,
+          insideCity,
+        },
+      });
+
+      return { ok: true };
+    } catch (e: any) {
+      await this.prisma.client.serviceOrder.update({
+        where: { id: targetId },
+        data: {
+          geocodeStatus: 'FAILED',
+          geocodeError: e?.message ?? 'Geocode failed',
+        },
+      });
+      throw e;
+    }
   }
 
   private async checkAbuseAndAlert(cpf: string, addressFormatted: string) {
@@ -143,12 +184,6 @@ export class GeocodeProcessor extends WorkerHost {
       );
 
     if (alertReasons.length > 0) {
-      // await this.resend.emails.send({
-      //   from: 'sistema@suaprefeitura.gov.br',
-      //   to: 'admin_fiscalizacao@suaprefeitura.gov.br',
-      //   subject: '⚠️ ALERTA: Abuso de Solicitação de Caçamba',
-      //   html: `<ul>${alertReasons.map((r) => `<li>${r}</li>`).join('')}</ul>`,
-      // });
       await this.mailQueue.sendAlertAbuseRequestEmail({
         alertReasons,
       });

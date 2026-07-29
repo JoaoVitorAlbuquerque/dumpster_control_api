@@ -59,9 +59,7 @@ describe('Tenant isolation (integration)', () => {
       prisma.client.request.create({ data: makeReq(tenantA, 'A') }),
     );
 
-    const aList = await run(tenantA, () =>
-      prisma.client.request.findMany({}),
-    );
+    const aList = await run(tenantA, () => prisma.client.request.findMany({}));
 
     expect(aList.length).toBeGreaterThanOrEqual(1);
     expect(aList.every((r) => r.tenantId === tenantA)).toBe(true);

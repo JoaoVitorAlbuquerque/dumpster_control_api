@@ -483,9 +483,18 @@ model ServiceOrder {
   requesterContact   String?   @map("requester_contact")
   requesterCpf       String?   @map("requester_cpf")
   requesterEmail     String?   @map("requester_email")
+  // Address is typed by the requester; the geocode worker fills in the
+  // normalized form, coordinates and city validation (same flow as Request).
   address            String?
+  addressFormatted   String?   @map("address_formatted")
   latitude           Decimal?  @db.Decimal(10, 7)
   longitude          Decimal?  @db.Decimal(10, 7)
+  geocodeStatus      GeocodeStatus? @map("geocode_status")
+  geocodeProvider    String?   @map("geocode_provider")
+  geocodeRelevance   Float?    @map("geocode_relevance")
+  geocodedAt         DateTime? @map("geocoded_at")
+  geocodeError       String?   @map("geocode_error")
+  insideCity         Boolean?  @map("inside_city")
   assignedToId       String?   @map("assigned_to_id") @db.Uuid
   priority           Priority  @default(LOW)
   description        String?

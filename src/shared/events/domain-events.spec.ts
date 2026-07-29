@@ -3,10 +3,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AppLogger } from 'src/shared/observability/app-logger.service';
 import { MetricsService } from 'src/shared/observability/metrics.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
-import {
-  DomainEventEnvelope,
-  DomainEventName,
-} from './domain-events';
+import { DomainEventEnvelope, DomainEventName } from './domain-events';
 import { DomainEventsListener } from './domain-events.listener';
 import { DomainEventBus } from './event-bus.service';
 import { ExternalEventPublisher } from './external-event-publisher';

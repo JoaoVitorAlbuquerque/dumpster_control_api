@@ -286,6 +286,7 @@ os estados por `order`.
 | ------ | ----------------------------------------------------------- | ------------------------ | ------------------------------------ |
 | POST   | `/service-orders`                                           | `CreateServiceOrder`     | abre OS                              |
 | GET    | `/service-orders?serviceId=&stateId=&assignedToId=&page=&limit=` | —                    | lista paginada                       |
+| GET    | `/service-orders/map?categories=`                           | —                        | OS geocodificadas para o mapa        |
 | GET    | `/service-orders/:id`                                       | —                        | detalhe (estado atual + timeline)    |
 | PATCH  | `/service-orders/:id/assign`                                | `{ assignedToId }`       | atribui a um operador                |
 | PATCH  | `/service-orders/:id/transition`                            | `{ toStateId, note? }`   | muda de estado (validado pelo workflow)|
@@ -299,13 +300,15 @@ os estados por `order`.
   "requesterContact": "…?",
   "requesterCpf": "…?",
   "requesterEmail": "…?",
-  "address": "…?",
-  "latitude": -23.9,
-  "longitude": -52.0,
+  "address": "Av. Brasil, 500",
   "priority": "LOW?",
   "description": "…?"
 }
 ```
+
+> ⚠️ **Não envie `latitude`/`longitude`** — esses campos foram removidos do payload. O
+> front manda **apenas o endereço digitado** e o backend geocodifica via Mapbox em
+> background (ver seção 8.1).
 
 **Detalhe (`GET /:id`) retorna** o pedido + `service {id,name}`, `assignedTo {id,name}`,
 `currentState { id, name, category, isInitial, isFinal, order }` e `events[]` (timeline)
@@ -320,6 +323,77 @@ a OS marca `completedAt`.
 tabela com filtros; página de detalhe com timeline, botão "Atribuir" (select de
 operadores) e botão "Avançar status" (mostra só transições permitidas + campo `note`).
 
+### 8.1 Endereço e geocodificação (mudou — não envie coordenadas)
+
+O fluxo é o **mesmo do módulo de solicitações**: o usuário (funcionário ou cidadão)
+digita só o endereço; o backend enfileira um job, consulta o **Mapbox** e preenche
+automaticamente o endereço padronizado, as coordenadas e a validação de município.
+
+Campos devolvidos na OS (detalhe, listagem e consulta por protocolo):
+
+| Campo              | Significado                                                     |
+| ------------------ | --------------------------------------------------------------- |
+| `address`          | o que o usuário digitou (**preservado**)                        |
+| `addressFormatted` | endereço padronizado pelo Mapbox                                |
+| `latitude` / `longitude` | coordenadas resolvidas                                    |
+| `geocodeStatus`    | `PENDING` \| `DONE` \| `FAILED` (`null` se a OS não tem endereço)|
+| `geocodeProvider`  | `MAPBOX`                                                        |
+| `geocodeRelevance` | confiança do match (0–1)                                        |
+| `geocodedAt`       | quando foi resolvido                                            |
+| `geocodeError`     | motivo da falha, quando `FAILED`                                |
+| `insideCity`       | se o ponto caiu dentro do polígono do município                 |
+
+**Comportamento no front:**
+
+1. Ao criar a OS, `geocodeStatus` volta `PENDING` e as coordenadas vêm `null`. Mostre
+   um indicador "localizando endereço…".
+2. Faça **polling** (ou refetch ao abrir o detalhe) até `geocodeStatus` sair de
+   `PENDING` — normalmente segundos.
+3. Se `DONE`, exiba `addressFormatted` (mantendo o `address` original disponível) e
+   plote o ponto. Se `insideCity === false`, alerte que está fora do município.
+4. Se `FAILED`, mostre `geocodeError` e ofereça editar o endereço.
+
+> A cidade usada como referência na busca vem de `Tenant.config.cityName` (e o polígono
+> de `Tenant.config.cityGeoJson`) — cada prefeitura geocodifica contra o próprio
+> município.
+
+### 8.2 Mapa de acompanhamento (ponto vermelho)
+
+`GET /service-orders/map` devolve as OS geocodificadas para plotar. A regra de
+renderizar/retirar do mapa é **controlada pelo status**, como em solicitações (que só
+mostra `DELIVERED`): aqui o filtro é a **categoria do estado atual** do workflow —
+por padrão `IN_PROGRESS` (a OS está sendo atendida em campo). Quando ela transiciona
+para um estado `DONE`/`CANCELLED`, **some do mapa automaticamente**.
+
+Para ampliar: `GET /service-orders/map?categories=OPEN,IN_PROGRESS`.
+
+Retorno (formato map-friendly, mesmo estilo de `/requests/map/delivered`):
+
+```json
+[
+  {
+    "id": "uuid",
+    "protocol": "OSAB12",
+    "title": "Av. Brasil, 500 - Centro, Moreira Sales - PR",
+    "address": "Av. Brasil, 500",
+    "addressFormatted": "Av. Brasil, 500 - Centro, Moreira Sales - PR",
+    "lat": -24.06,
+    "lng": -53.0,
+    "insideCity": true,
+    "service": { "id": "uuid", "name": "Coleta de entulho" },
+    "status": "Execução",
+    "statusCategory": "IN_PROGRESS",
+    "priority": "LOW",
+    "assignedToId": "uuid",
+    "scheduledFor": null,
+    "createdAt": "…"
+  }
+]
+```
+
+Só entram OS com `geocodeStatus: DONE` e coordenadas preenchidas — não é preciso
+filtrar nulos no cliente.
+
 ---
 
 ## 9. Portal do Cidadão (NOVO, **público**, exige `x-tenant`) — `/public`
@@ -327,7 +401,7 @@ operadores) e botão "Avançar status" (mostra só transições permitidas + cam
 | Método | Rota                                        | Body                                                                                     | Retorno                        |
 | ------ | ------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------ |
 | GET    | `/public/services`                          | —                                                                                        | catálogo de serviços com `allowsCitizenRequest` (`[{ id, code, name, description, category }]`) |
-| POST   | `/public/service-orders`                    | `{ serviceId, name, contact?, cpf?, email?, address?, latitude?, longitude?, description? }` | `{ protocol, status }`     |
+| POST   | `/public/service-orders`                    | `{ serviceId, name, contact?, cpf?, email?, address?, description? }` (**sem coordenadas**) | `{ protocol, status, address, geocodeStatus }` |
 | GET    | `/public/service-orders/:protocol`          | —                                                                                        | andamento + timeline (abaixo)  |
 | POST   | `/public/service-orders/:protocol/rating`   | `{ rating: 1..5, comment? }`                                                              | `{ ok: true }`                 |
 
@@ -340,7 +414,12 @@ operadores) e botão "Avançar status" (mostra só transições permitidas + cam
   "status": "Triagem",
   "statusCategory": "OPEN",
   "requesterName": "…",
-  "address": "…",
+  "address": "Av. Brasil, 500",
+  "addressFormatted": "Av. Brasil, 500 - Centro, Moreira Sales - PR",
+  "latitude": -24.06,
+  "longitude": -53.0,
+  "geocodeStatus": "DONE",
+  "insideCity": true,
   "scheduledFor": null,
   "completedAt": null,
   "rating": null,
@@ -354,8 +433,9 @@ Só habilite o formulário de avaliação quando `canRate === true` (OS finaliza
 sem nota).
 
 **Telas públicas:** catálogo de serviços da prefeitura → formulário de solicitação
-(mostra o **protocolo** ao final, oriente a guardar) → "Acompanhar por protocolo"
-(timeline + status) → avaliação (estrelas 1–5 + comentário). Também existe a solicitação
+(**só o endereço digitado, sem mapa/coordenadas**; mostra o **protocolo** ao final,
+oriente a guardar) → "Acompanhar por protocolo" (timeline + status + **ponto no mapa**
+quando `geocodeStatus === "DONE"`) → avaliação (estrelas 1–5 + comentário). Também existe a solicitação
 pública de caçamba legada em `POST /requests/public` e consulta em
 `GET /requests/:protocol/protocol`.
 
@@ -394,5 +474,7 @@ Não precisam de UI, mas ficam registrados para conhecimento.
 - [ ] Fluxo de upload S3 em 3 passos (ativos).
 - [ ] Polling de relatórios assíncronos + download por `downloadUrl`.
 - [ ] Board/timeline de OS dirigido pelo workflow (`GET /workflows/:id`).
+- [ ] Formulários de OS **sem campos de coordenadas** + polling de `geocodeStatus` (seção 8.1).
+- [ ] Mapa de OS via `GET /service-orders/map` (pino sai sozinho ao finalizar/cancelar).
 - [ ] Telas novas: Tenants, Ativos+Anexos, Categorias, Serviços, Workflows, Ordens de Serviço, Portal do Cidadão.
 - [ ] Referência final sempre no **Swagger `/docs`**.

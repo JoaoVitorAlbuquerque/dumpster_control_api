@@ -7,8 +7,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Role, ServiceOrderEventType } from '@prisma/client';
+import {
+  Role,
+  ServiceOrderEventType,
+  WorkflowStateCategory,
+} from '@prisma/client';
 
+import { GeocodeQueue } from 'src/queues/geocode.queue';
 import { PrismaService } from 'src/shared/database/prisma.service';
 import { DomainEventName } from 'src/shared/events/domain-events';
 import { DomainEventBus } from 'src/shared/events/event-bus.service';
@@ -35,6 +40,7 @@ export class ServiceOrdersService {
     private readonly prisma: PrismaService,
     private readonly tenantContext: TenantContextService,
     private readonly events: DomainEventBus,
+    private readonly geocodeQueue: GeocodeQueue,
   ) {}
 
   async create(dto: CreateServiceOrderDto, userId?: string) {
@@ -54,12 +60,14 @@ export class ServiceOrdersService {
         requesterCpf: dto.requesterCpf ?? null,
         requesterEmail: dto.requesterEmail ?? null,
         address: dto.address ?? null,
-        latitude: dto.latitude ?? null,
-        longitude: dto.longitude ?? null,
+        // Coordinates are resolved asynchronously by the geocode worker.
+        geocodeStatus: dto.address ? 'PENDING' : null,
         priority: dto.priority ?? 'LOW',
         description: dto.description ?? null,
       },
     });
+
+    await this.enqueueGeocode(order.id, order.address, order.tenantId);
 
     await this.recordEvent(
       order.id,
@@ -103,11 +111,13 @@ export class ServiceOrdersService {
         requesterCpf: dto.cpf ?? null,
         requesterEmail: dto.email ?? null,
         address: dto.address ?? null,
-        latitude: dto.latitude ?? null,
-        longitude: dto.longitude ?? null,
+        // Coordinates are resolved asynchronously by the geocode worker.
+        geocodeStatus: dto.address ? 'PENDING' : null,
         description: dto.description ?? null,
       },
     });
+
+    await this.enqueueGeocode(order.id, order.address, order.tenantId);
 
     await this.recordEvent(
       order.id,
@@ -125,7 +135,14 @@ export class ServiceOrdersService {
       public: true,
     });
 
-    return { protocol: order.protocol, status: initial.name };
+    return {
+      protocol: order.protocol,
+      status: initial.name,
+      address: order.address,
+      // Still PENDING here: the normalized address and coordinates arrive shortly
+      // after, via the geocode worker (poll the protocol endpoint to display them).
+      geocodeStatus: order.geocodeStatus,
+    };
   }
 
   async findAll(filters: ServiceOrderFilters) {
@@ -185,6 +202,62 @@ export class ServiceOrdersService {
         toState: e.toStateId ? (stateMap.get(e.toStateId) ?? null) : null,
       })),
     };
+  }
+
+  /**
+   * Geocoded orders to plot on the operations map. Mirrors the requests map: an order
+   * appears while it is being handled in the field and drops off the map once it
+   * reaches a final state. Because workflows are configurable, membership is decided
+   * by the *category* of the current state (default: IN_PROGRESS) rather than by a
+   * hardcoded status name.
+   */
+  async findForMap(categories?: WorkflowStateCategory[]) {
+    const wanted =
+      categories && categories.length
+        ? categories
+        : [WorkflowStateCategory.IN_PROGRESS];
+
+    const states = await this.prisma.client.workflowState.findMany({
+      where: { category: { in: wanted } },
+      select: { id: true, name: true, category: true },
+    });
+
+    if (states.length === 0) {
+      return [];
+    }
+
+    const stateById = new Map(states.map((s) => [s.id, s]));
+
+    const orders = await this.prisma.client.serviceOrder.findMany({
+      where: {
+        isActive: true,
+        currentStateId: { in: states.map((s) => s.id) },
+        geocodeStatus: 'DONE',
+        latitude: { not: null },
+        longitude: { not: null },
+      },
+      include: { service: { select: { id: true, name: true } } },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    // Map-friendly shape, same contract style as GET /requests/map/delivered.
+    return orders.map((o) => ({
+      id: o.id,
+      protocol: o.protocol,
+      title: o.addressFormatted ?? o.address,
+      address: o.address,
+      addressFormatted: o.addressFormatted,
+      lat: o.latitude,
+      lng: o.longitude,
+      insideCity: o.insideCity,
+      service: o.service,
+      status: stateById.get(o.currentStateId)?.name ?? null,
+      statusCategory: stateById.get(o.currentStateId)?.category ?? null,
+      priority: o.priority,
+      assignedToId: o.assignedToId,
+      scheduledFor: o.scheduledFor,
+      createdAt: o.createdAt,
+    }));
   }
 
   async assign(id: string, dto: AssignServiceOrderDto, userId?: string) {
@@ -311,6 +384,12 @@ export class ServiceOrdersService {
       statusCategory: current?.category ?? null,
       requesterName: order.requesterName,
       address: order.address,
+      // Geocode result so the citizen can see the pin on the tracking map.
+      addressFormatted: order.addressFormatted,
+      latitude: order.latitude,
+      longitude: order.longitude,
+      geocodeStatus: order.geocodeStatus,
+      insideCity: order.insideCity,
       scheduledFor: order.scheduledFor,
       completedAt: order.completedAt,
       rating: order.rating,
@@ -379,6 +458,26 @@ export class ServiceOrdersService {
   }
 
   // ---- helpers ----
+
+  /**
+   * Queues address resolution. Best-effort: a broker hiccup must not fail the order
+   * that was just created — the row simply stays PENDING and can be re-queued.
+   */
+  private async enqueueGeocode(
+    orderId: string,
+    address: string | null,
+    tenantId: string,
+  ) {
+    if (!address) {
+      return;
+    }
+
+    try {
+      await this.geocodeQueue.enqueueServiceOrder(orderId, address, tenantId);
+    } catch {
+      // Swallowed on purpose: geocoding is asynchronous and non-critical.
+    }
+  }
 
   private async loadActiveService(serviceId: string) {
     const service = await this.prisma.client.service.findFirst({

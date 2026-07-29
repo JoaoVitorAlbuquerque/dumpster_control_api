@@ -9,7 +9,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { Role } from '@prisma/client';
+import { Role, WorkflowStateCategory } from '@prisma/client';
 
 import { ActiveUserId } from 'src/shared/decorators/ActiveUserId';
 import { Roles } from 'src/shared/decorators/Roles';
@@ -49,6 +49,25 @@ export class ServiceOrdersController {
       page: parseInt(page, 10),
       limit: parseInt(limit, 10),
     });
+  }
+
+  @ApiOperation({
+    summary:
+      'OS geocodificadas para plotar no mapa. Por padrão traz as em andamento (categoria IN_PROGRESS); use ?categories=OPEN,IN_PROGRESS para ampliar.',
+  })
+  // Declared before ':id' so "map" is not parsed as a UUID param.
+  @Get('map')
+  findForMap(@Query('categories') categories?: string) {
+    const parsed = categories
+      ?.split(',')
+      .map((c) => c.trim().toUpperCase())
+      .filter((c): c is WorkflowStateCategory =>
+        Object.values(WorkflowStateCategory).includes(
+          c as WorkflowStateCategory,
+        ),
+      );
+
+    return this.orders.findForMap(parsed);
   }
 
   @ApiOperation({ summary: 'Detalha uma OS (estado atual + histórico).' })
