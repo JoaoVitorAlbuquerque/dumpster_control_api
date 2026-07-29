@@ -44,6 +44,14 @@ export class CreateServiceOrderDto {
   @IsString()
   address?: string;
 
+  @ApiPropertyOptional({
+    description:
+      'Ativo que atenderá a OS. Opcional: pode ser atribuído depois, antes da execução. Deve pertencer à categoria exigida pelo serviço e estar disponível.',
+  })
+  @IsOptional()
+  @IsUUID()
+  assetId?: string;
+
   @ApiPropertyOptional({ enum: Priority })
   @IsOptional()
   @IsEnum(Priority)
@@ -98,6 +106,15 @@ export class AssignServiceOrderDto {
   @ApiProperty()
   @IsUUID()
   assignedToId: string;
+}
+
+export class AssignAssetDto {
+  @ApiProperty({
+    description:
+      'Ativo a atribuir. Use GET /services/:id/available-assets para listar os elegíveis.',
+  })
+  @IsUUID()
+  assetId: string;
 }
 
 export class TransitionServiceOrderDto {

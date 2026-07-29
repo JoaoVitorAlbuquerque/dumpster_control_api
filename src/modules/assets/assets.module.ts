@@ -8,5 +8,7 @@ import { AssetsService } from './assets.service';
 @Module({
   controllers: [AssetsController, AssetCategoriesController],
   providers: [AssetsService, AssetCategoriesService],
+  // ServicesModule resolves assignable assets for a service order.
+  exports: [AssetsService],
 })
 export class AssetsModule {}

@@ -23,10 +23,13 @@ export class CreateServiceDto {
   @IsString()
   description?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({
+    description:
+      'Rótulo livre para agrupar serviços na tela (ex.: "Limpeza urbana"). Não confundir com assetCategoryId.',
+  })
   @IsOptional()
   @IsString()
-  category?: string;
+  group?: string;
 
   @ApiPropertyOptional({
     description: 'Workflow a usar. Se omitido, usa/gera o workflow padrão.',
@@ -34,6 +37,22 @@ export class CreateServiceDto {
   @IsOptional()
   @IsUUID()
   workflowId?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Categoria de ativo que este serviço consome (ex.: "Caçamba 5m³"). Restringe a lista de ativos atribuíveis; como a categoria carrega o tipo, também restringe o AssetKind.',
+  })
+  @IsOptional()
+  @IsUUID()
+  assetCategoryId?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Se true, a OS não avança para um estado IN_PROGRESS sem um ativo atribuído.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  requiresAsset?: boolean;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -53,10 +72,22 @@ export class UpdateServiceDto {
   @IsString()
   description?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'Rótulo livre de agrupamento na tela.' })
   @IsOptional()
   @IsString()
-  category?: string;
+  group?: string;
+
+  @ApiPropertyOptional({
+    description: 'Categoria de ativo que este serviço consome.',
+  })
+  @IsOptional()
+  @IsUUID()
+  assetCategoryId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  requiresAsset?: boolean;
 
   @ApiPropertyOptional()
   @IsOptional()

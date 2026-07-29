@@ -146,9 +146,20 @@ daquela prefeitura usará em `x-tenant`.
 
 ## 5. Ativos (NOVO) — `/assets` e `/asset-categories`
 
+### "Tipo" × "Categoria" — não confundir
+
+| Conceito | Campo | O que é |
+| --- | --- | --- |
+| **Tipo** | `Asset.kind` (enum) | Fixo no sistema. Define **quais atributos** o ativo tem (`vehicle`/`machine`/`dumpster`). O usuário escolhe na criação e o formulário muda. |
+| **Categoria** | `AssetCategory` | Taxonomia **criada pela prefeitura** ("Caçamba 5m³"). Sempre pertence a um tipo — a categoria **tem** `kind`. |
+| Agrupamento de serviço | `Service.group` | Só um rótulo de tela ("Limpeza urbana"). **Não** tem relação com ativos. |
+
+Na prática: ao criar uma categoria, escolha o tipo; ao criar um ativo, escolha a
+categoria (o tipo vem junto).
+
 ### Categorias — `/asset-categories` (`@Roles(ADMIN)`)
 
-CRUD simples: `POST` `{ name, description? }`, `GET`, `GET /:id`, `PATCH /:id`,
+CRUD simples: `POST` `{ kind, name, description? }`, `GET`, `GET /:id`, `PATCH /:id`,
 `DELETE /:id`.
 
 ### Ativos — `/assets` (`@Roles(ADMIN, OPERATOR)`)
@@ -237,15 +248,29 @@ CRUD. **Body de criação:**
   "code": "coleta-entulho",
   "name": "Coleta de entulho",
   "description": "…?",
-  "category": "…?",
+  "group": "Limpeza urbana",
   "workflowId": "uuid?",
-  "allowsCitizenRequest": true
+  "assetCategoryId": "uuid?",
+  "requiresAsset": true
 }
 ```
 
+- ⚠️ **`category` foi renomeado para `group`** (rótulo de agrupamento na tela). O nome
+  antigo confundia com a categoria de ativos — que agora é `assetCategoryId`.
 - `workflowId`: se omitido, usa/gera o workflow padrão.
+- **`assetCategoryId`**: categoria de ativo que o serviço consome. Define quais ativos
+  podem ser atribuídos à OS. Como a categoria carrega o tipo, um serviço de caçamba
+  nunca lista veículos. Se `null`, qualquer ativo disponível serve.
+- **`requiresAsset`**: se `true`, a OS **não avança** para um estado `IN_PROGRESS` sem
+  ativo atribuído (a API devolve `400`).
 - `allowsCitizenRequest`: se `true`, o serviço aparece no portal do cidadão.
-- `PATCH /services/:id` aceita `{ name?, description?, category?, allowsCitizenRequest?, isActive? }`.
+- `PATCH /services/:id` aceita `{ name?, description?, group?, assetCategoryId?, requiresAsset?, allowsCitizenRequest?, isActive? }`.
+
+**`GET /services/:id/available-assets`** (`ADMIN`/`OPERATOR`) — retorna os ativos que
+podem atender o serviço **agora**: já filtrados pela categoria exigida **e** por
+disponibilidade real (livres e não presos a outra OS aberta). Use este endpoint para
+popular o select de ativo — não é preciso baixar `/assets` inteiro nem replicar a regra
+no front.
 
 ### Workflows — `/workflows`
 
@@ -288,7 +313,9 @@ os estados por `order`.
 | GET    | `/service-orders?serviceId=&stateId=&assignedToId=&page=&limit=` | —                    | lista paginada                       |
 | GET    | `/service-orders/map?categories=`                           | —                        | OS geocodificadas para o mapa        |
 | GET    | `/service-orders/:id`                                       | —                        | detalhe (estado atual + timeline)    |
-| PATCH  | `/service-orders/:id/assign`                                | `{ assignedToId }`       | atribui a um operador                |
+| PATCH  | `/service-orders/:id/assign`                                | `{ assignedToId }`       | atribui a um **operador**            |
+| PATCH  | `/service-orders/:id/asset`                                 | `{ assetId }`            | atribui/troca o **ativo**            |
+| DELETE | `/service-orders/:id/asset`                                 | —                        | libera o ativo                       |
 | PATCH  | `/service-orders/:id/transition`                            | `{ toStateId, note? }`   | muda de estado (validado pelo workflow)|
 
 **Body de abertura:**
@@ -301,6 +328,7 @@ os estados por `order`.
   "requesterCpf": "…?",
   "requesterEmail": "…?",
   "address": "Av. Brasil, 500",
+  "assetId": "uuid?",
   "priority": "LOW?",
   "description": "…?"
 }
@@ -309,6 +337,8 @@ os estados por `order`.
 > ⚠️ **Não envie `latitude`/`longitude`** — esses campos foram removidos do payload. O
 > front manda **apenas o endereço digitado** e o backend geocodifica via Mapbox em
 > background (ver seção 8.1).
+
+`assetId` é **opcional** e só existe na criação interna (staff). Ver seção 8.3.
 
 **Detalhe (`GET /:id`) retorna** o pedido + `service {id,name}`, `assignedTo {id,name}`,
 `currentState { id, name, category, isInitial, isFinal, order }` e `events[]` (timeline)
@@ -394,13 +424,50 @@ Retorno (formato map-friendly, mesmo estilo de `/requests/map/delivered`):
 Só entram OS com `geocodeStatus: DONE` e coordenadas preenchidas — não é preciso
 filtrar nulos no cliente.
 
+### 8.3 Ativo da OS (caçamba, caminhão, máquina…)
+
+Uma OS pode ter **um ativo** que a atende. É **opcional na criação** e pode ser
+atribuído depois, tipicamente quando o serviço vai ser executado. O **portal do cidadão
+não pede ativo** — quem atribui é sempre o staff.
+
+**Fluxo na tela de OS:**
+
+1. Ao escolher o serviço, chame **`GET /services/:id/available-assets`**. A lista já vem
+   restrita à categoria do serviço e aos ativos realmente livres.
+2. O select de ativo é opcional. Se preenchido, mande `assetId` no `POST /service-orders`;
+   senão, atribua depois com `PATCH /service-orders/:id/asset`.
+3. Para trocar o ativo, chame o mesmo `PATCH` com outro `assetId` — o anterior é
+   liberado automaticamente. Para só remover, `DELETE /service-orders/:id/asset`.
+
+**O que a API garante (e o front deve refletir):**
+
+- Ao atribuir, o ativo passa a `IN_USE` e **some da lista de disponíveis**.
+- Ao a OS chegar num estado **`DONE` ou `CANCELLED`**, o ativo volta a `AVAILABLE`
+  sozinho — mas o campo `assetId` **permanece na OS** como histórico de qual ativo
+  atendeu. Ou seja: `order.asset.status === 'AVAILABLE'` numa OS finalizada é o
+  esperado, não um bug.
+- O ativo aparece em `findAll`, `findOne` e no mapa como
+  `asset: { id, code, name, kind, status }`.
+
+**Erros a tratar:**
+
+| Código | Quando | Mensagem ao usuário |
+| --- | --- | --- |
+| `400` | ativo de outra categoria | "Este ativo não pertence à categoria exigida pelo serviço." |
+| `400` | `requiresAsset` e transição para `IN_PROGRESS` sem ativo | "Atribua um ativo antes de iniciar a execução." |
+| `409` | ativo foi tomado por outra OS no meio do caminho | "Ativo não está mais disponível." → **recarregue a lista** |
+| `404` | ativo inexistente | — |
+
+O `409` é a proteção contra dois ADMINs pegando a mesma caçamba ao mesmo tempo: o
+segundo recebe conflito. Trate recarregando `available-assets`.
+
 ---
 
 ## 9. Portal do Cidadão (NOVO, **público**, exige `x-tenant`) — `/public`
 
 | Método | Rota                                        | Body                                                                                     | Retorno                        |
 | ------ | ------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------ |
-| GET    | `/public/services`                          | —                                                                                        | catálogo de serviços com `allowsCitizenRequest` (`[{ id, code, name, description, category }]`) |
+| GET    | `/public/services`                          | —                                                                                        | catálogo de serviços com `allowsCitizenRequest` (`[{ id, name, description, group }]`) |
 | POST   | `/public/service-orders`                    | `{ serviceId, name, contact?, cpf?, email?, address?, description? }` (**sem coordenadas**) | `{ protocol, status, address, geocodeStatus }` |
 | GET    | `/public/service-orders/:protocol`          | —                                                                                        | andamento + timeline (abaixo)  |
 | POST   | `/public/service-orders/:protocol/rating`   | `{ rating: 1..5, comment? }`                                                              | `{ ok: true }`                 |
@@ -476,5 +543,7 @@ Não precisam de UI, mas ficam registrados para conhecimento.
 - [ ] Board/timeline de OS dirigido pelo workflow (`GET /workflows/:id`).
 - [ ] Formulários de OS **sem campos de coordenadas** + polling de `geocodeStatus` (seção 8.1).
 - [ ] Mapa de OS via `GET /service-orders/map` (pino sai sozinho ao finalizar/cancelar).
+- [ ] Select de ativo na OS via `GET /services/:id/available-assets` + tratamento de `409` (seção 8.3).
+- [ ] Cadastro de serviço com `assetCategoryId` e `requiresAsset`; renomear `category` → `group`.
 - [ ] Telas novas: Tenants, Ativos+Anexos, Categorias, Serviços, Workflows, Ordens de Serviço, Portal do Cidadão.
 - [ ] Referência final sempre no **Swagger `/docs`**.

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Role } from '@prisma/client';
 
+import { AssetsService } from 'src/modules/assets/assets.service';
 import { GeocodeQueue } from 'src/queues/geocode.queue';
+import { StorageService } from 'src/shared/storage/storage.service';
 import { PrismaService } from 'src/shared/database/prisma.service';
 import { DomainEventBus } from 'src/shared/events/event-bus.service';
 import { ExternalEventPublisher } from 'src/shared/events/external-event-publisher';
@@ -23,7 +25,9 @@ describe('Service orders workflow (integration)', () => {
   const ctx = new TenantContextService();
   const prisma = new PrismaService(ctx);
   const workflows = new WorkflowsService(prisma, ctx);
-  const services = new ServicesService(prisma, workflows, ctx);
+  // Storage is only used by attachments, which these tests do not touch.
+  const assets = new AssetsService(prisma, {} as StorageService, ctx);
+  const services = new ServicesService(prisma, workflows, ctx, assets);
   const logger = new AppLogger(ctx);
   const eventBus = new DomainEventBus(
     new EventEmitter2({ wildcard: true, delimiter: '.' }),
@@ -160,6 +164,182 @@ describe('Service orders workflow (integration)', () => {
       await orders.create({ serviceId: service.id, requesterName: 'Beltrano' });
 
       expect(geocodeQueue.enqueueServiceOrder).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('asset assignment', () => {
+    /** Creates a category plus an asset of that category, both in the test tenant. */
+    const makeAsset = (categoryId: string, code: string) =>
+      assets.create({
+        kind: 'DUMPSTER',
+        code,
+        name: `Caçamba ${code}`,
+        categoryId,
+      });
+
+    const makeCategory = (name: string) =>
+      prisma.client.assetCategory.create({
+        data: { tenantId, kind: 'DUMPSTER', name },
+      });
+
+    it('assigns an asset of the required category and locks it as IN_USE', async () => {
+      await run(async () => {
+        const category = await makeCategory(`cat-${randomUUID().slice(0, 8)}`);
+        const asset = await makeAsset(
+          category.id,
+          `AST-${randomUUID().slice(0, 6)}`,
+        );
+
+        const service = await services.create({
+          code: `svc-${randomUUID().slice(0, 8)}`,
+          name: 'Coleta com caçamba',
+          assetCategoryId: category.id,
+        });
+
+        // The service exposes only the assets of its category.
+        const eligible = await services.listAvailableAssets(service.id);
+        expect(eligible.map((a) => a.id)).toContain(asset.id);
+
+        const order = await orders.create({
+          serviceId: service.id,
+          requesterName: 'Fulano',
+          assetId: asset.id,
+        });
+
+        expect(order.assetId).toBe(asset.id);
+        expect(order.asset?.status).toBe('IN_USE');
+
+        // Now locked, so it drops out of the eligible list.
+        const after = await services.listAvailableAssets(service.id);
+        expect(after.map((a) => a.id)).not.toContain(asset.id);
+      });
+    });
+
+    it('rejects an asset from another category', async () => {
+      await run(async () => {
+        const wanted = await makeCategory(`cat-${randomUUID().slice(0, 8)}`);
+        const other = await makeCategory(`cat-${randomUUID().slice(0, 8)}`);
+        const foreignAsset = await makeAsset(
+          other.id,
+          `AST-${randomUUID().slice(0, 6)}`,
+        );
+
+        const service = await services.create({
+          code: `svc-${randomUUID().slice(0, 8)}`,
+          name: 'Só caçamba grande',
+          assetCategoryId: wanted.id,
+        });
+
+        const order = await orders.create({
+          serviceId: service.id,
+          requesterName: 'Fulano',
+        });
+
+        await expect(
+          orders.assignAsset(order.id, foreignAsset.id),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
+    });
+
+    it('refuses to hand the same asset to a second order', async () => {
+      await run(async () => {
+        const category = await makeCategory(`cat-${randomUUID().slice(0, 8)}`);
+        const asset = await makeAsset(
+          category.id,
+          `AST-${randomUUID().slice(0, 6)}`,
+        );
+
+        const service = await services.create({
+          code: `svc-${randomUUID().slice(0, 8)}`,
+          name: 'Disputa de ativo',
+          assetCategoryId: category.id,
+        });
+
+        const first = await orders.create({
+          serviceId: service.id,
+          requesterName: 'Primeiro',
+          assetId: asset.id,
+        });
+        expect(first.assetId).toBe(asset.id);
+
+        const second = await orders.create({
+          serviceId: service.id,
+          requesterName: 'Segundo',
+        });
+
+        await expect(
+          orders.assignAsset(second.id, asset.id),
+        ).rejects.toBeInstanceOf(ConflictException);
+      });
+    });
+
+    it('blocks execution when the service requires an asset and none is set', async () => {
+      await run(async () => {
+        const workflowId = await workflows.ensureDefaultWorkflowId();
+        const workflow = await workflows.findOne(workflowId);
+        const triagem = workflow.states.find((s) => s.name === 'Triagem')!;
+        const aprovacao = workflow.states.find((s) => s.name === 'Aprovação')!;
+        const agendamento = workflow.states.find(
+          (s) => s.name === 'Agendamento',
+        )!;
+
+        const service = await services.create({
+          code: `svc-${randomUUID().slice(0, 8)}`,
+          name: 'Exige ativo',
+          requiresAsset: true,
+        });
+
+        const order = await orders.create({
+          serviceId: service.id,
+          requesterName: 'Fulano',
+        });
+
+        // Open states are fine...
+        await orders.transition(order.id, { toStateId: triagem.id });
+        await orders.transition(order.id, { toStateId: aprovacao.id });
+
+        // ...but the first IN_PROGRESS state requires an asset.
+        await expect(
+          orders.transition(order.id, { toStateId: agendamento.id }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
+    });
+
+    it('releases the asset when the order reaches a final state', async () => {
+      await run(async () => {
+        const workflowId = await workflows.ensureDefaultWorkflowId();
+        const workflow = await workflows.findOne(workflowId);
+        const cancelado = workflow.states.find((s) => s.name === 'Cancelado')!;
+
+        const category = await makeCategory(`cat-${randomUUID().slice(0, 8)}`);
+        const asset = await makeAsset(
+          category.id,
+          `AST-${randomUUID().slice(0, 6)}`,
+        );
+
+        const service = await services.create({
+          code: `svc-${randomUUID().slice(0, 8)}`,
+          name: 'Libera ao finalizar',
+          assetCategoryId: category.id,
+        });
+
+        const order = await orders.create({
+          serviceId: service.id,
+          requesterName: 'Fulano',
+          assetId: asset.id,
+        });
+
+        const finished = await orders.transition(order.id, {
+          toStateId: cancelado.id,
+        });
+
+        // Asset is back in the pool, but the order keeps the historical link.
+        expect(finished.assetId).toBe(asset.id);
+        expect(finished.asset?.status).toBe('AVAILABLE');
+
+        const eligible = await services.listAvailableAssets(service.id);
+        expect(eligible.map((a) => a.id)).toContain(asset.id);
+      });
     });
   });
 });

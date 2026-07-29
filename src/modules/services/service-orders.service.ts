@@ -8,6 +8,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  AssetEventType,
+  Prisma,
   Role,
   ServiceOrderEventType,
   WorkflowStateCategory,
@@ -25,6 +27,11 @@ import {
   RateServiceOrderDto,
   TransitionServiceOrderDto,
 } from './dto/service-order.dto';
+
+/** Asset summary embedded in order payloads (enough to render a chip/row). */
+const ASSET_SELECT = {
+  select: { id: true, code: true, name: true, kind: true, status: true },
+} as const;
 
 export interface ServiceOrderFilters {
   serviceId?: string;
@@ -84,6 +91,12 @@ export class ServiceOrdersService {
       serviceId: service.id,
       public: false,
     });
+
+    // Staff may already know which asset will serve the order; otherwise it is
+    // assigned later, before execution.
+    if (dto.assetId) {
+      return this.assignAsset(order.id, dto.assetId, userId);
+    }
 
     return this.findOne(order.id);
   }
@@ -159,6 +172,7 @@ export class ServiceOrdersService {
         include: {
           service: { select: { id: true, name: true } },
           assignedTo: { select: { id: true, name: true } },
+          asset: ASSET_SELECT,
         },
         skip: (filters.page - 1) * filters.limit,
         take: filters.limit,
@@ -183,6 +197,7 @@ export class ServiceOrdersService {
       include: {
         service: { select: { id: true, name: true } },
         assignedTo: { select: { id: true, name: true } },
+        asset: ASSET_SELECT,
         events: { orderBy: { createdAt: 'asc' } },
       },
     });
@@ -236,7 +251,10 @@ export class ServiceOrdersService {
         latitude: { not: null },
         longitude: { not: null },
       },
-      include: { service: { select: { id: true, name: true } } },
+      include: {
+        service: { select: { id: true, name: true } },
+        asset: ASSET_SELECT,
+      },
       orderBy: { createdAt: 'desc' },
     });
 
@@ -251,6 +269,7 @@ export class ServiceOrdersService {
       lng: o.longitude,
       insideCity: o.insideCity,
       service: o.service,
+      asset: o.asset,
       status: stateById.get(o.currentStateId)?.name ?? null,
       statusCategory: stateById.get(o.currentStateId)?.category ?? null,
       priority: o.priority,
@@ -258,6 +277,95 @@ export class ServiceOrdersService {
       scheduledFor: o.scheduledFor,
       createdAt: o.createdAt,
     }));
+  }
+
+  // ---- Asset assignment ----
+
+  /**
+   * Binds an asset to the order and locks it (status -> IN_USE).
+   *
+   * The lock is a conditional update (`updateMany` filtered by status AVAILABLE):
+   * whichever concurrent request updates the row first wins, and the loser sees
+   * count === 0 and gets a 409 — two admins can never grab the same asset.
+   */
+  async assignAsset(orderId: string, assetId: string, userId?: string) {
+    const order = await this.loadOrder(orderId);
+    const service = await this.loadActiveService(order.serviceId);
+
+    const asset = await this.prisma.client.asset.findFirst({
+      where: { id: assetId, deletedAt: null },
+      select: { id: true, code: true, name: true, categoryId: true },
+    });
+
+    if (!asset) {
+      throw new NotFoundException('Asset not found.');
+    }
+
+    if (
+      service.assetCategoryId &&
+      asset.categoryId !== service.assetCategoryId
+    ) {
+      throw new BadRequestException(
+        'This asset does not belong to the category required by the service.',
+      );
+    }
+
+    if (order.assetId === assetId) {
+      return this.findOne(orderId);
+    }
+
+    const locked = await this.prisma.client.asset.updateMany({
+      where: { id: assetId, status: 'AVAILABLE', deletedAt: null },
+      data: { status: 'IN_USE' },
+    });
+
+    if (locked.count !== 1) {
+      throw new ConflictException('This asset is no longer available.');
+    }
+
+    // Swapping assets: give the previous one back before pointing elsewhere.
+    if (order.assetId) {
+      await this.releaseAssetRow(order.assetId, orderId, userId);
+    }
+
+    await this.prisma.client.serviceOrder.update({
+      where: { id: orderId },
+      data: { assetId },
+    });
+
+    await this.recordEvent(
+      orderId,
+      ServiceOrderEventType.ASSET_ASSIGNED,
+      userId,
+      null,
+      null,
+      `Ativo ${asset.code} - ${asset.name}`,
+    );
+
+    await this.recordAssetEvent(assetId, AssetEventType.ASSIGNED, userId, {
+      serviceOrderId: orderId,
+      protocol: order.protocol,
+    });
+
+    return this.findOne(orderId);
+  }
+
+  /** Detaches the asset from the order and returns it to the pool. */
+  async releaseAsset(orderId: string, userId?: string) {
+    const order = await this.loadOrder(orderId);
+
+    if (!order.assetId) {
+      throw new BadRequestException('This order has no asset assigned.');
+    }
+
+    await this.releaseAssetRow(order.assetId, orderId, userId);
+
+    await this.prisma.client.serviceOrder.update({
+      where: { id: orderId },
+      data: { assetId: null },
+    });
+
+    return this.findOne(orderId);
   }
 
   async assign(id: string, dto: AssignServiceOrderDto, userId?: string) {
@@ -327,12 +435,33 @@ export class ServiceOrdersService {
       where: { id: dto.toStateId },
     });
 
+    // Services that consume an asset cannot start being executed without one.
+    if (toState?.category === WorkflowStateCategory.IN_PROGRESS) {
+      const service = await this.loadActiveService(order.serviceId);
+
+      if (service.requiresAsset && !order.assetId) {
+        throw new BadRequestException(
+          'This service requires an asset before the order can be executed.',
+        );
+      }
+    }
+
     const data: any = { currentStateId: dto.toStateId };
     if (toState?.category === 'DONE') {
       data.completedAt = new Date();
     }
 
     await this.prisma.client.serviceOrder.update({ where: { id }, data });
+
+    // Reaching a final state frees the asset for other orders. `assetId` stays on
+    // the order as the record of which asset served it.
+    const reachedFinalState =
+      toState?.category === WorkflowStateCategory.DONE ||
+      toState?.category === WorkflowStateCategory.CANCELLED;
+
+    if (reachedFinalState && order.assetId) {
+      await this.releaseAssetRow(order.assetId, id, userId);
+    }
 
     await this.recordEvent(
       id,
@@ -458,6 +587,52 @@ export class ServiceOrdersService {
   }
 
   // ---- helpers ----
+
+  /**
+   * Returns an asset to the pool and records it on both histories. Only flips a row
+   * that is still IN_USE, so an asset moved to MAINTENANCE/INACTIVE meanwhile is not
+   * silently resurrected as available.
+   */
+  private async releaseAssetRow(
+    assetId: string,
+    orderId: string,
+    userId?: string,
+  ) {
+    await this.prisma.client.asset.updateMany({
+      where: { id: assetId, status: 'IN_USE' },
+      data: { status: 'AVAILABLE' },
+    });
+
+    await this.recordEvent(
+      orderId,
+      ServiceOrderEventType.ASSET_RELEASED,
+      userId,
+      null,
+      null,
+      null,
+    );
+
+    await this.recordAssetEvent(assetId, AssetEventType.RELEASED, userId, {
+      serviceOrderId: orderId,
+    });
+  }
+
+  private recordAssetEvent(
+    assetId: string,
+    type: AssetEventType,
+    userId: string | undefined,
+    after: Record<string, unknown>,
+  ) {
+    return this.prisma.client.assetEvent.create({
+      data: {
+        tenantId: this.tenantContext.tenantId,
+        assetId,
+        type,
+        actorAccountId: userId ?? null,
+        after: after as Prisma.InputJsonValue,
+      },
+    });
+  }
 
   /**
    * Queues address resolution. Best-effort: a broker hiccup must not fail the order

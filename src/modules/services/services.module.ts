@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 
+import { AssetsModule } from 'src/modules/assets/assets.module';
 import { QueuesModule } from 'src/queues/queues.module';
 import { PublicServiceOrdersController } from './public-service-orders.controller';
 import { ServiceOrdersController } from './service-orders.controller';
@@ -10,8 +11,9 @@ import { WorkflowsController } from './workflows.controller';
 import { WorkflowsService } from './workflows.service';
 
 @Module({
-  // QueuesModule provides GeocodeQueue (address resolution for service orders).
-  imports: [QueuesModule],
+  // QueuesModule provides GeocodeQueue (address resolution for service orders);
+  // AssetsModule provides AssetsService (assignable assets for an order).
+  imports: [QueuesModule, AssetsModule],
   controllers: [
     WorkflowsController,
     ServicesController,

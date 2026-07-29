@@ -4,6 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 
+import { AssetsService } from 'src/modules/assets/assets.service';
 import { PrismaService } from 'src/shared/database/prisma.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
 import { CreateServiceDto, UpdateServiceDto } from './dto/service.dto';
@@ -15,6 +16,7 @@ export class ServicesService {
     private readonly prisma: PrismaService,
     private readonly workflows: WorkflowsService,
     private readonly tenantContext: TenantContextService,
+    private readonly assets: AssetsService,
   ) {}
 
   async create(dto: CreateServiceDto) {
@@ -24,6 +26,10 @@ export class ServicesService {
     // Ensures the workflow exists and belongs to the tenant.
     await this.workflows.findOne(workflowId);
 
+    if (dto.assetCategoryId) {
+      await this.ensureAssetCategory(dto.assetCategoryId);
+    }
+
     try {
       return await this.prisma.client.service.create({
         data: {
@@ -32,7 +38,9 @@ export class ServicesService {
           code: dto.code,
           name: dto.name,
           description: dto.description ?? null,
-          category: dto.category ?? null,
+          group: dto.group ?? null,
+          assetCategoryId: dto.assetCategoryId ?? null,
+          requiresAsset: dto.requiresAsset ?? false,
           allowsCitizenRequest: dto.allowsCitizenRequest ?? false,
         },
       });
@@ -56,6 +64,7 @@ export class ServicesService {
       where: { id, deletedAt: null },
       include: {
         workflow: { include: { states: { orderBy: { order: 'asc' } } } },
+        assetCategory: true,
       },
     });
 
@@ -69,6 +78,10 @@ export class ServicesService {
   async update(id: string, dto: UpdateServiceDto) {
     await this.findOne(id);
 
+    if (dto.assetCategoryId) {
+      await this.ensureAssetCategory(dto.assetCategoryId);
+    }
+
     return this.prisma.client.service.update({
       where: { id },
       data: {
@@ -76,7 +89,13 @@ export class ServicesService {
         ...(dto.description !== undefined
           ? { description: dto.description }
           : {}),
-        ...(dto.category !== undefined ? { category: dto.category } : {}),
+        ...(dto.group !== undefined ? { group: dto.group } : {}),
+        ...(dto.assetCategoryId !== undefined
+          ? { assetCategoryId: dto.assetCategoryId }
+          : {}),
+        ...(dto.requiresAsset !== undefined
+          ? { requiresAsset: dto.requiresAsset }
+          : {}),
         ...(dto.allowsCitizenRequest !== undefined
           ? { allowsCitizenRequest: dto.allowsCitizenRequest }
           : {}),
@@ -94,12 +113,35 @@ export class ServicesService {
     return { ok: true };
   }
 
+  /**
+   * Assets that can currently serve this service. The service owns the rule (which
+   * asset category it consumes), so the client does not have to know the mapping
+   * nor fetch the whole asset list.
+   */
+  async listAvailableAssets(serviceId: string) {
+    const service = await this.findOne(serviceId);
+
+    return this.assets.findAvailable(service.assetCategoryId ?? undefined);
+  }
+
   /** Public catalog: services a citizen may request. */
   listCitizenServices() {
     return this.prisma.client.service.findMany({
       where: { deletedAt: null, isActive: true, allowsCitizenRequest: true },
-      select: { id: true, name: true, description: true, category: true },
+      select: { id: true, name: true, description: true, group: true },
       orderBy: { name: 'asc' },
     });
+  }
+
+  /** Guards against pointing a service at a category from another tenant. */
+  private async ensureAssetCategory(assetCategoryId: string) {
+    const category = await this.prisma.client.assetCategory.findFirst({
+      where: { id: assetCategoryId },
+      select: { id: true },
+    });
+
+    if (!category) {
+      throw new NotFoundException('Asset category not found.');
+    }
   }
 }

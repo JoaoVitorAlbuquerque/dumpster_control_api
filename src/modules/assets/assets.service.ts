@@ -123,6 +123,52 @@ export class AssetsService {
     return { data, totalCount };
   }
 
+  /**
+   * Assets that can be assigned to a service order right now: not deleted, AVAILABLE,
+   * optionally restricted to a category, and not already held by another open order.
+   *
+   * The "held by another order" rule is a subquery inside the same asset query, so
+   * this stays two round-trips regardless of how many assets exist (one to resolve
+   * the open workflow states, one to fetch). `ServiceOrder.currentStateId` has no
+   * relation to WorkflowState, hence the id lookup.
+   */
+  async findAvailable(categoryId?: string) {
+    const openStateIds = await this.openServiceOrderStateIds();
+
+    return this.prisma.client.asset.findMany({
+      where: {
+        deletedAt: null,
+        status: 'AVAILABLE',
+        // No category configured on the service => no restriction.
+        ...(categoryId ? { categoryId } : {}),
+        ...(openStateIds.length
+          ? {
+              NOT: {
+                serviceOrders: {
+                  some: {
+                    isActive: true,
+                    currentStateId: { in: openStateIds },
+                  },
+                },
+              },
+            }
+          : {}),
+      },
+      include: EXT_INCLUDE,
+      orderBy: { name: 'asc' },
+    });
+  }
+
+  /** Workflow states that still count as "in progress" (not DONE nor CANCELLED). */
+  private async openServiceOrderStateIds(): Promise<string[]> {
+    const states = await this.prisma.client.workflowState.findMany({
+      where: { category: { notIn: ['DONE', 'CANCELLED'] } },
+      select: { id: true },
+    });
+
+    return states.map((s) => s.id);
+  }
+
   async findOne(id: string) {
     const asset = await this.prisma.client.asset.findFirst({
       where: { id, deletedAt: null },

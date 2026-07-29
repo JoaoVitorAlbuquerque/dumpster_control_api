@@ -8,7 +8,7 @@ import {
   Patch,
   Post,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 
 import { Roles } from 'src/shared/decorators/Roles';
@@ -30,6 +30,16 @@ export class ServicesController {
   @Get()
   findAll() {
     return this.services.findAll();
+  }
+
+  @ApiOperation({
+    summary:
+      'Ativos que podem atender este serviço agora: filtrados pela categoria exigida pelo serviço e por disponibilidade real (livres e não presos a outra OS aberta).',
+  })
+  @Roles(Role.ADMIN, Role.OPERATOR)
+  @Get(':id/available-assets')
+  listAvailableAssets(@Param('id', ParseUUIDPipe) id: string) {
+    return this.services.listAvailableAssets(id);
   }
 
   @Get(':id')

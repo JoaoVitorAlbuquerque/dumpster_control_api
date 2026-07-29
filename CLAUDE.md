@@ -1,0 +1,166 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+Multi-tenant SaaS API for municipal asset/service management (NestJS 10 + Prisma 5 +
+PostgreSQL + BullMQ/Redis). One deployment serves many prefeituras (municipalities); each
+is a `Tenant` row and data must never cross tenants.
+
+This directory (`api/`) is the git repository. It sits inside a monorepo-style folder
+that also holds `../frontend/` and `../infra/` (AWS CDK), with CI workflows at
+`../.github/` — those live **outside** the git repo, so changes there are not versioned
+by this repo.
+
+## Commands
+
+```bash
+yarn start:dev                 # watch mode
+yarn build                     # nest build (excludes *.spec.ts via tsconfig.build.json)
+yarn lint                      # eslint --fix
+yarn test                      # jest (all suites)
+yarn test path/to/file.spec.ts # single file
+yarn test -t "partial name"    # single test by name
+```
+
+Prisma:
+
+```bash
+npx prisma migrate status
+npx prisma migrate deploy      # apply pending migrations
+npx prisma generate            # after any schema change
+```
+
+Local infra runs as containers: PostgreSQL `dumpsters` @ 5432, Redis @ 6379.
+`docker compose up --build` brings up postgres + redis + api (migrations run as a
+one-shot service first).
+
+### Gotchas
+
+- **`prisma generate` fails with `EPERM` while `yarn start:dev` is running** — the dev
+  server holds the query-engine DLL. Stop it first (ask the user before killing their
+  process).
+- **Tests hit the real database** from `.env`. They create a throwaway `Tenant` in
+  `beforeAll` and delete it in `afterAll` (cascade cleans up). Postgres and Redis must be
+  up.
+- After changing the schema, run `generate` before `build` or TS will error on the stale
+  client types.
+
+### Writing migrations
+
+`prisma migrate dev` is interactive and fails here. Generate the SQL, then hand-write the
+migration file:
+
+```bash
+npx prisma migrate diff --from-url "$DATABASE_URL" \
+  --to-schema-datamodel prisma/schema.prisma --script
+```
+
+Review the output before saving it to `prisma/migrations/<timestamp>_<name>/migration.sql`
+and applying with `migrate deploy`. **`diff` renders column renames as `DROP` + `ADD`,
+which loses data** — replace those with `ALTER TABLE ... RENAME COLUMN`.
+
+## Architecture
+
+### Tenant isolation (the load-bearing invariant)
+
+Isolation is enforced at the Prisma layer, not by query discipline:
+
+- `src/shared/tenant/tenant-context.service.ts` — request context on Node's
+  `AsyncLocalStorage` (`tenantId`, `userId`, `role`, `correlationId`).
+  `TenantContextMiddleware` seeds it; `AuthGuard` populates it from the JWT.
+- `src/shared/database/prisma-tenant-scope.extension.ts` — a Prisma client extension that
+  injects `tenantId` into `where` (reads/updates/deletes) or `data` (creates) for every
+  model listed in `SCOPED_MODELS`. Accessing a scoped model with no tenant in context
+  throws.
+
+Consequences to respect:
+
+1. **Use `prisma.client.*` for tenant data.** `PrismaService` extends `PrismaClient`, so
+   `prisma.account` (base client) is *unscoped* and bypasses isolation. The `client`
+   getter returns the extended, scoped client. The base client is correct only for
+   globally-unique lookups (e.g. `refreshToken` by `tokenHash`, `tenant` itself).
+2. **Adding a model with `tenantId` means adding it to `SCOPED_MODELS`** — otherwise it
+   silently leaks across tenants.
+3. **Raw queries (`$queryRaw`) are NOT intercepted** — add `AND "tenant_id" = ...`
+   manually (see `requests.service.ts` `getAnalytics`).
+4. **Nested writes** need `tenantId` passed explicitly on the child (see how
+   `assets.service.ts` creates the `vehicle`/`machine`/`dumpster` extension rows).
+5. `SUPER_ADMIN` bypasses scoping (`shouldBypassScope`).
+
+### Auth, roles, public routes
+
+JWT carries `{ sub, tenantId, role }`. Global guards run in order (declared in
+`app.module.ts`): **Throttler → Auth → Roles**.
+
+- `@IsPublic()` skips authentication. Public routes resolve the tenant from the
+  **`x-tenant` header** (tenant slug) in `AuthGuard.resolvePublicTenant`.
+- `@Roles(...)` is the allowlist; roles are `SUPER_ADMIN | ADMIN | OPERATOR | USER`.
+- Refresh tokens are SHA-256 hashed, single-use and rotating.
+
+### Async work (BullMQ)
+
+Queues `mail`, `geocode`, `reports` in `src/queues/`. **The ALS context does not survive
+the queue** — jobs carry `tenantId` in their payload and processors re-establish it:
+
+```ts
+return this.tenantContext.run({ tenantId }, () => this.handle(job));
+```
+
+Report generation is request → 202 + row in `Report` → worker builds the file → S3 →
+client polls `GET /reports/:id` for a pre-signed `downloadUrl`.
+
+Geocoding follows the same shape: the client posts only a typed `address`; a job resolves
+it via Mapbox and fills `addressFormatted`, coordinates, `geocodeStatus` and `insideCity`
+(the city and its polygon come from `Tenant.config.cityName` / `cityGeoJson`). Both
+`Request` and `ServiceOrder` use this flow.
+
+### Domain notes that are easy to get wrong
+
+- **Asset "kind" vs "category" are different things.** `Asset.kind` (enum
+  `DUMPSTER | VEHICLE | MACHINE | EQUIPMENT`) is structural — it decides which 1:1
+  extension table holds the specific attributes. `AssetCategory` is a tenant-defined
+  taxonomy that **also carries `kind`**, so it is always narrower. `Service.group` is
+  unrelated: a free-text UI label.
+- **Workflows are configurable per tenant/service**, not a fixed status enum.
+  `ServiceOrder` transitions are validated against `WorkflowTransition` rows (including
+  `allowedRoles`). Logic that keys off "status" should key off the state's **category**
+  (`OPEN | IN_PROGRESS | DONE | CANCELLED`), which is what the map and asset-release rules
+  do. A default workflow is auto-seeded per tenant on first service creation.
+- **Assets are locked to one order at a time.** Assignment uses a conditional
+  `updateMany({ where: { status: 'AVAILABLE' } })` as a compare-and-swap and 409s on
+  contention. Reaching a final state releases the asset but keeps `assetId` on the order
+  as history.
+- Storage (S3) is **fail-closed**: the app boots without credentials and
+  `StorageService` throws only when actually used. Uploads use pre-signed PUT + a confirm
+  call; the file never passes through the API.
+
+### Observability
+
+Structured JSON logs with a `correlationId` per request (`AppLogger`), Prometheus metrics
+at `GET /metrics`, liveness/readiness at `GET /health` and `/health/ready`. Domain events
+go through `DomainEventBus` (in-process `EventEmitter2`); `ExternalEventPublisher` is the
+seam for EventBridge and is currently a no-op. Publishing events must never throw.
+
+## Conventions
+
+- Swagger at `/docs`; annotate controllers with `@ApiTags`/`@ApiOperation` and DTOs with
+  `@ApiProperty`. It is the contract the frontend consumes — see
+  `docs/frontend-integration.md`, which must be updated when endpoints or payloads change.
+- **Declare static routes before parameterized ones** (`@Get('map')` before `@Get(':id')`),
+  otherwise `ParseUUIDPipe` rejects the literal segment.
+- Config comes from `src/shared/config/env.ts` (validated at boot, fails fast). Add new
+  vars there *and* to `.env.example`.
+- `tsconfig` is deliberately permissive (`strictNullChecks: false`, `noImplicitAny: false`).
+  **Do not enable `esModuleInterop`** — it breaks the `import * as` usage of pdfkit/exceljs.
+  Related: `helmet` needs a default import, `compression` needs `import * as`.
+- Soft deletes (`deletedAt` / `isActive`) are the norm; queries filter them explicitly.
+- Comments explain *why*, not *what*. Match the surrounding density.
+
+## Working agreements
+
+- Do not commit or push unless explicitly asked.
+- Validate a change with: `yarn build` → `yarn test` → `yarn lint` → bootstrap smoke test
+  (a throwaway `ts-node` script that creates the `AppModule` and calls `init()`, which
+  catches DI wiring errors that unit tests miss) → `npx prisma migrate status`.

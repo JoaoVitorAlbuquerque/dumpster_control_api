@@ -83,6 +83,8 @@ enum AssetEventType {
   MOVED
   RESPONSIBLE_CHANGED
   ATTACHMENT_ADDED
+  ASSIGNED
+  RELEASED
 }
 
 enum AttachmentKind {
@@ -104,6 +106,8 @@ enum ServiceOrderEventType {
   SCHEDULED
   COMMENT
   RATED
+  ASSET_ASSIGNED
+  ASSET_RELEASED
 }
 
 model Tenant {
@@ -273,8 +277,9 @@ model AssetCategory {
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
-  tenant Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  assets Asset[]
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assets   Asset[]
+  services Service[]
 
   @@unique([tenantId, name])
   @@index([tenantId])
@@ -305,8 +310,9 @@ model Asset {
   vehicle     AssetVehicle?
   machine     AssetMachine?
   dumpster    AssetDumpster?
-  events      AssetEvent[]
-  attachments AssetAttachment[]
+  events        AssetEvent[]
+  attachments   AssetAttachment[]
+  serviceOrders ServiceOrder[]
 
   @@unique([tenantId, code])
   @@index([tenantId])
@@ -454,7 +460,15 @@ model Service {
   code                 String
   name                 String
   description          String?
-  category             String?
+  /// Free-text label used only to group services in the UI. Distinct from
+  /// `assetCategory`, which is the asset taxonomy this service consumes.
+  group                String?   @map("group_name")
+  /// Category of asset this service consumes (e.g. "Caçamba 5m³"). Because
+  /// AssetCategory carries `kind`, this also constrains the asset type.
+  assetCategoryId      String?   @map("asset_category_id") @db.Uuid
+  /// When true, an asset must be assigned before the order can move into an
+  /// IN_PROGRESS state.
+  requiresAsset        Boolean   @default(false) @map("requires_asset")
   isActive             Boolean   @default(true) @map("is_active")
   allowsCitizenRequest Boolean   @default(false) @map("allows_citizen_request")
   config               Json?
@@ -464,6 +478,7 @@ model Service {
 
   tenant        Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   workflow      ServiceWorkflow @relation(fields: [workflowId], references: [id], onDelete: Restrict)
+  assetCategory AssetCategory?  @relation(fields: [assetCategoryId], references: [id], onDelete: SetNull)
   serviceOrders ServiceOrder[]
 
   @@unique([tenantId, code])
@@ -496,6 +511,9 @@ model ServiceOrder {
   geocodeError       String?   @map("geocode_error")
   insideCity         Boolean?  @map("inside_city")
   assignedToId       String?   @map("assigned_to_id") @db.Uuid
+  /// Asset serving this order. Kept after completion as the historical record of
+  /// which asset was used (the asset itself is released back to AVAILABLE).
+  assetId            String?   @map("asset_id") @db.Uuid
   priority           Priority  @default(LOW)
   description        String?
   scheduledFor       DateTime? @map("scheduled_for")
@@ -510,12 +528,14 @@ model ServiceOrder {
   service    Service             @relation(fields: [serviceId], references: [id], onDelete: Restrict)
   workflow   ServiceWorkflow     @relation(fields: [workflowId], references: [id], onDelete: Restrict)
   assignedTo Account?            @relation(fields: [assignedToId], references: [id], onDelete: SetNull)
+  asset      Asset?              @relation(fields: [assetId], references: [id], onDelete: SetNull)
   events     ServiceOrderEvent[]
 
   @@unique([tenantId, protocol])
   @@index([tenantId])
   @@index([tenantId, currentStateId])
   @@index([tenantId, serviceId])
+  @@index([tenantId, assetId])
   @@map("service_orders")
 }
 

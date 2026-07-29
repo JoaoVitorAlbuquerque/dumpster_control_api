@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -14,6 +15,7 @@ import { Role, WorkflowStateCategory } from '@prisma/client';
 import { ActiveUserId } from 'src/shared/decorators/ActiveUserId';
 import { Roles } from 'src/shared/decorators/Roles';
 import {
+  AssignAssetDto,
   AssignServiceOrderDto,
   CreateServiceOrderDto,
   TransitionServiceOrderDto,
@@ -84,6 +86,30 @@ export class ServiceOrdersController {
     @ActiveUserId() userId: string,
   ) {
     return this.orders.assign(id, dto, userId);
+  }
+
+  @ApiOperation({
+    summary:
+      'Atribui (ou troca) o ativo que atenderá a OS. O ativo é travado como IN_USE.',
+  })
+  @Patch(':id/asset')
+  assignAsset(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: AssignAssetDto,
+    @ActiveUserId() userId: string,
+  ) {
+    return this.orders.assignAsset(id, dto.assetId, userId);
+  }
+
+  @ApiOperation({
+    summary: 'Libera o ativo da OS, devolvendo-o para AVAILABLE.',
+  })
+  @Delete(':id/asset')
+  releaseAsset(
+    @Param('id', ParseUUIDPipe) id: string,
+    @ActiveUserId() userId: string,
+  ) {
+    return this.orders.releaseAsset(id, userId);
   }
 
   @ApiOperation({
