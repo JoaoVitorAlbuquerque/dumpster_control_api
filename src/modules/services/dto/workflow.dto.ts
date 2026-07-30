@@ -10,6 +10,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUUID,
   ValidateNested,
 } from 'class-validator';
 
@@ -62,6 +63,47 @@ export class WorkflowTransitionDto {
   @IsArray()
   @IsEnum(Role, { each: true })
   allowedRoles?: Role[];
+}
+
+export class UpdateWorkflowStateDto extends WorkflowStateDto {
+  @ApiPropertyOptional({
+    description:
+      'Id do estado existente a atualizar. Omita para criar um estado novo. Estados existentes que não vierem na lista são removidos.',
+  })
+  @IsOptional()
+  @IsUUID()
+  id?: string;
+}
+
+export class UpdateWorkflowDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  name?: string;
+
+  @ApiPropertyOptional({
+    type: [UpdateWorkflowStateDto],
+    description:
+      'Lista completa dos estados desejados (substitui a atual). Deve vir junto com `transitions`.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayNotEmpty()
+  @ValidateNested({ each: true })
+  @Type(() => UpdateWorkflowStateDto)
+  states?: UpdateWorkflowStateDto[];
+
+  @ApiPropertyOptional({
+    type: [WorkflowTransitionDto],
+    description:
+      'Lista completa das transições desejadas (substitui a atual). As `key` referenciam os estados enviados em `states`.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => WorkflowTransitionDto)
+  transitions?: WorkflowTransitionDto[];
 }
 
 export class CreateWorkflowDto {

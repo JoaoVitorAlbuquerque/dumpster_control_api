@@ -4,13 +4,14 @@ import {
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 
 import { Roles } from 'src/shared/decorators/Roles';
-import { CreateWorkflowDto } from './dto/workflow.dto';
+import { CreateWorkflowDto, UpdateWorkflowDto } from './dto/workflow.dto';
 import { WorkflowsService } from './workflows.service';
 
 @ApiTags('Workflows')
@@ -33,5 +34,17 @@ export class WorkflowsController {
   @Get(':id')
   findOne(@Param('id', ParseUUIDPipe) id: string) {
     return this.workflows.findOne(id);
+  }
+
+  @ApiOperation({
+    summary:
+      'Edita o workflow: nome, estados (com ordenação) e transições. Enviar `states` exige enviar `transitions` — o grafo é substituído por inteiro.',
+  })
+  @Patch(':id')
+  update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateWorkflowDto,
+  ) {
+    return this.workflows.update(id, dto);
   }
 }

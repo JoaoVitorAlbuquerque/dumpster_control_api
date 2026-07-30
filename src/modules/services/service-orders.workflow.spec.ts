@@ -167,6 +167,161 @@ describe('Service orders workflow (integration)', () => {
     });
   });
 
+  describe('workflow editing', () => {
+    /** A throwaway 3-state workflow: A (initial) -> B -> C (final). */
+    const makeWorkflow = () =>
+      workflows.create({
+        name: `wf-${randomUUID().slice(0, 8)}`,
+        states: [
+          { key: 'a', name: 'A', order: 0, isInitial: true, category: 'OPEN' },
+          { key: 'b', name: 'B', order: 1, category: 'IN_PROGRESS' },
+          { key: 'c', name: 'C', order: 2, isFinal: true, category: 'DONE' },
+        ],
+        transitions: [
+          { fromKey: 'a', toKey: 'b' },
+          { fromKey: 'b', toKey: 'c' },
+        ],
+      });
+
+    it('renames the workflow and its states, and reorders them', async () => {
+      await run(async () => {
+        const wf = await makeWorkflow();
+        const [a, b, c] = wf.states;
+
+        const updated = await workflows.update(wf.id, {
+          name: `renomeado-${randomUUID().slice(0, 8)}`,
+          states: [
+            { id: a.id, key: 'a', name: 'A', order: 0, isInitial: true },
+            // Renamed and pushed to the end.
+            { id: b.id, key: 'b', name: 'Execução', order: 2 },
+            { id: c.id, key: 'c', name: 'C', order: 1, isFinal: true },
+          ],
+          transitions: [
+            { fromKey: 'a', toKey: 'b' },
+            { fromKey: 'b', toKey: 'c' },
+          ],
+        });
+
+        expect(updated.name).toMatch(/^renomeado-/);
+        // findOne returns states ordered by `order`.
+        expect(updated.states.map((s) => s.name)).toEqual([
+          'A',
+          'C',
+          'Execução',
+        ]);
+        // Ids are preserved, so in-flight orders keep pointing at valid states.
+        expect(updated.states.map((s) => s.id).sort()).toEqual(
+          [a.id, b.id, c.id].sort(),
+        );
+      });
+    });
+
+    it('adds a new state and rewires the transitions', async () => {
+      await run(async () => {
+        const wf = await makeWorkflow();
+        const [a, b, c] = wf.states;
+
+        const updated = await workflows.update(wf.id, {
+          states: [
+            { id: a.id, key: 'a', name: 'A', order: 0, isInitial: true },
+            { id: b.id, key: 'b', name: 'B', order: 1 },
+            { key: 'novo', name: 'Vistoria', order: 2 },
+            { id: c.id, key: 'c', name: 'C', order: 3, isFinal: true },
+          ],
+          transitions: [
+            { fromKey: 'a', toKey: 'b' },
+            { fromKey: 'b', toKey: 'novo' },
+            { fromKey: 'novo', toKey: 'c' },
+          ],
+        });
+
+        const novo = updated.states.find((s) => s.name === 'Vistoria');
+        expect(novo).toBeDefined();
+        expect(updated.transitions).toHaveLength(3);
+        expect(
+          updated.transitions.some(
+            (t) => t.fromStateId === b.id && t.toStateId === novo!.id,
+          ),
+        ).toBe(true);
+      });
+    });
+
+    it('refuses to remove a state an open order sits in', async () => {
+      await run(async () => {
+        const wf = await makeWorkflow();
+        const [a, b, c] = wf.states;
+
+        const service = await services.create({
+          code: `svc-${randomUUID().slice(0, 8)}`,
+          name: 'Usa workflow próprio',
+          workflowId: wf.id,
+        });
+        await orders.create({
+          serviceId: service.id,
+          requesterName: 'Fulano',
+        });
+
+        // 'A' is where the order currently is — dropping it would orphan the order.
+        await expect(
+          workflows.update(wf.id, {
+            states: [
+              { id: b.id, key: 'b', name: 'B', order: 0, isInitial: true },
+              { id: c.id, key: 'c', name: 'C', order: 1, isFinal: true },
+            ],
+            transitions: [{ fromKey: 'b', toKey: 'c' }],
+          }),
+        ).rejects.toBeInstanceOf(ConflictException);
+
+        // Nothing was applied.
+        const untouched = await workflows.findOne(wf.id);
+        expect(untouched.states).toHaveLength(3);
+        expect(untouched.states.some((s) => s.id === a.id)).toBe(true);
+      });
+    });
+
+    it('rejects an invalid graph', async () => {
+      await run(async () => {
+        const wf = await makeWorkflow();
+        const [a, b, c] = wf.states;
+
+        // Two initial states.
+        await expect(
+          workflows.update(wf.id, {
+            states: [
+              { id: a.id, key: 'a', name: 'A', order: 0, isInitial: true },
+              { id: b.id, key: 'b', name: 'B', order: 1, isInitial: true },
+              { id: c.id, key: 'c', name: 'C', order: 2, isFinal: true },
+            ],
+            transitions: [{ fromKey: 'a', toKey: 'c' }],
+          }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        // States without transitions.
+        await expect(
+          workflows.update(wf.id, {
+            states: [
+              { id: a.id, key: 'a', name: 'A', order: 0, isInitial: true },
+              { id: c.id, key: 'c', name: 'C', order: 1, isFinal: true },
+            ],
+          }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
+    });
+
+    it('edits only the name when states are omitted', async () => {
+      await run(async () => {
+        const wf = await makeWorkflow();
+        const name = `so-nome-${randomUUID().slice(0, 8)}`;
+
+        const updated = await workflows.update(wf.id, { name });
+
+        expect(updated.name).toBe(name);
+        expect(updated.states).toHaveLength(3);
+        expect(updated.transitions).toHaveLength(2);
+      });
+    });
+  });
+
   describe('asset assignment', () => {
     /** Creates a category plus an asset of that category, both in the test tenant. */
     const makeAsset = (categoryId: string, code: string) =>

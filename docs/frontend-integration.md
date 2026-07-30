@@ -326,10 +326,55 @@ internas para as transições. Cada tenant recebe automaticamente um **workflow 
 ("Fluxo padrão") na 1ª criação de serviço: Solicitação → Triagem → Aprovação →
 Agendamento → Execução → Finalização (+ Cancelado).
 
+#### Editar workflow — `PATCH /workflows/:id`
+
+Permite alterar **nome, estados (inclusive a ordenação) e transições**. Semântica de
+**substituição total do grafo**: você envia a lista completa desejada.
+
+```json
+{
+  "name": "Fluxo de coleta v2",
+  "states": [
+    { "id": "uuid-existente", "key": "a", "name": "Solicitação", "order": 0, "isInitial": true, "category": "OPEN" },
+    { "key": "novo", "name": "Vistoria", "order": 1, "category": "IN_PROGRESS" },
+    { "id": "uuid-existente-2", "key": "c", "name": "Finalização", "order": 2, "isFinal": true, "category": "DONE" }
+  ],
+  "transitions": [
+    { "fromKey": "a", "toKey": "novo", "allowedRoles": ["ADMIN", "OPERATOR"] },
+    { "fromKey": "novo", "toKey": "c", "allowedRoles": ["ADMIN"] }
+  ]
+}
+```
+
+Como funciona:
+
+- **Estado com `id`** → é **atualizado** (nome, ordem, flags, categoria). O `id` é
+  preservado, então **OS em andamento continuam válidas** mesmo após renomear/reordenar.
+- **Estado sem `id`** → é **criado**. Use uma `key` qualquer para referenciá-lo nas
+  transições do mesmo payload.
+- **Estado existente que você omitir** → é **removido**.
+- **Transições são sempre substituídas por inteiro** — mande todas que devem existir.
+- **Só o nome:** mande apenas `{ "name": "..." }`, sem `states`/`transitions`.
+- ⚠️ `states` e `transitions` andam juntos: enviar um sem o outro retorna `400`
+  (removeria estados deixando transições órfãs).
+
+Erros a tratar:
+
+| Código | Quando |
+| --- | --- |
+| `400` | mais de um `isInitial`, nenhum `isFinal`, `key` duplicada, transição apontando para `key` inexistente, ou `states` sem `transitions` |
+| `409` | tentou **remover um estado onde ainda existe OS aberta** (a mensagem lista os nomes) — ou nome de workflow/estado duplicado |
+
+A operação é **transacional**: se qualquer regra falhar, nada é aplicado.
+
+**Tela sugerida:** carregue `GET /workflows/:id`, edite a lista (drag-and-drop altera
+`order`, botão remove tira da lista, botão adiciona cria item sem `id`) e envie tudo no
+`PATCH`. No `409` de estado em uso, aponte quais estados precisam ser esvaziados antes.
+
 **Telas:** CRUD de serviços (toggle "aceita solicitação do cidadão"); editor visual de
 workflow (lista de estados com ordem/flags + matriz de transições com papéis
-permitidos). Para desenhar o board/kanban de OS, consuma `GET /workflows/:id` e ordene
-os estados por `order`.
+permitidos), salvando via `PATCH /workflows/:id`. Para desenhar o board/kanban de OS,
+consuma `GET /workflows/:id` e ordene os estados por `order`.
 
 ---
 
@@ -573,5 +618,6 @@ Não precisam de UI, mas ficam registrados para conhecimento.
 - [ ] Mapa de OS via `GET /service-orders/map` (pino sai sozinho ao finalizar/cancelar).
 - [ ] Select de ativo na OS via `GET /services/:id/available-assets` + tratamento de `409` (seção 8.3).
 - [ ] Cadastro de serviço com `assetCategoryId` e `requiresAsset`; renomear `category` → `group`.
+- [ ] Editor de workflow (renomear, reordenar, add/remover estados e transições) via `PATCH /workflows/:id`.
 - [ ] Telas novas: Tenants, Ativos+Anexos, Categorias, Serviços, Workflows, Ordens de Serviço, Portal do Cidadão.
 - [ ] Referência final sempre no **Swagger `/docs`**.
