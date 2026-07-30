@@ -3,7 +3,12 @@ import { Job } from 'bullmq';
 import { Resend } from 'resend';
 import { env } from 'src/shared/config/env';
 import { buildRequestEmail } from 'src/shared/emails/build-request-email';
+import {
+  buildServiceOrderEmail,
+  serviceOrderEmailSubject,
+} from 'src/shared/emails/build-service-order-email';
 import { MetricsService } from 'src/shared/observability/metrics.service';
+import { ServiceOrderMailData } from './mail.queue';
 
 @Processor('mail')
 export class MailProcessor extends WorkerHost {
@@ -94,6 +99,35 @@ export class MailProcessor extends WorkerHost {
           to,
           subject: `Solicitação registrada - Protocolo ${protocol}`,
           html,
+        });
+      }
+
+      if (job.name === 'service-order') {
+        const {
+          variant,
+          to,
+          name,
+          protocol,
+          serviceName,
+          activity,
+          rules,
+          reason,
+        } = job.data as ServiceOrderMailData;
+
+        await this.resend.emails.send({
+          from,
+          to,
+          subject: serviceOrderEmailSubject(variant, protocol),
+          html: buildServiceOrderEmail({
+            variant,
+            name,
+            protocol,
+            serviceName,
+            activity,
+            rules,
+            reason,
+            statusUrl: `${env.frontUrl}/consult-protocol`,
+          }),
         });
       }
 

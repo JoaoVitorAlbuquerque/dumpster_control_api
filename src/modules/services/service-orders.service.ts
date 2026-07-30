@@ -8,7 +8,9 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  Activity,
   AssetEventType,
+  AssetKind,
   Prisma,
   Role,
   ServiceOrderEventType,
@@ -16,7 +18,9 @@ import {
 } from '@prisma/client';
 
 import { GeocodeQueue } from 'src/queues/geocode.queue';
+import { MailQueue, ServiceOrderMailData } from 'src/queues/mail.queue';
 import { PrismaService } from 'src/shared/database/prisma.service';
+import { getActivityRules } from 'src/shared/utils/get-activity-rules';
 import { DomainEventName } from 'src/shared/events/domain-events';
 import { DomainEventBus } from 'src/shared/events/event-bus.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
@@ -27,6 +31,7 @@ import {
   RateServiceOrderDto,
   TransitionServiceOrderDto,
 } from './dto/service-order.dto';
+import { requiresActivity } from './requires-activity';
 
 /** Asset summary embedded in order payloads (enough to render a chip/row). */
 const ASSET_SELECT = {
@@ -48,10 +53,12 @@ export class ServiceOrdersService {
     private readonly tenantContext: TenantContextService,
     private readonly events: DomainEventBus,
     private readonly geocodeQueue: GeocodeQueue,
+    private readonly mailQueue: MailQueue,
   ) {}
 
   async create(dto: CreateServiceOrderDto, userId?: string) {
     const service = await this.loadActiveService(dto.serviceId);
+    const activity = this.resolveActivity(service, dto.activity);
     const initial = await this.initialState(service.workflowId);
 
     const order = await this.prisma.client.serviceOrder.create({
@@ -69,12 +76,14 @@ export class ServiceOrdersService {
         address: dto.address ?? null,
         // Coordinates are resolved asynchronously by the geocode worker.
         geocodeStatus: dto.address ? 'PENDING' : null,
+        activity,
         priority: dto.priority ?? 'LOW',
         description: dto.description ?? null,
       },
     });
 
     await this.enqueueGeocode(order.id, order.address, order.tenantId);
+    await this.notify(order, service.name, 'CREATED');
 
     await this.recordEvent(
       order.id,
@@ -110,6 +119,7 @@ export class ServiceOrdersService {
       );
     }
 
+    const activity = this.resolveActivity(service, dto.activity);
     const initial = await this.initialState(service.workflowId);
 
     const order = await this.prisma.client.serviceOrder.create({
@@ -126,11 +136,13 @@ export class ServiceOrdersService {
         address: dto.address ?? null,
         // Coordinates are resolved asynchronously by the geocode worker.
         geocodeStatus: dto.address ? 'PENDING' : null,
+        activity,
         description: dto.description ?? null,
       },
     });
 
     await this.enqueueGeocode(order.id, order.address, order.tenantId);
+    await this.notify(order, service.name, 'CREATED');
 
     await this.recordEvent(
       order.id,
@@ -441,15 +453,27 @@ export class ServiceOrdersService {
       where: { id: dto.toStateId },
     });
 
-    // Services that consume an asset cannot start being executed without one.
-    if (toState?.category === WorkflowStateCategory.IN_PROGRESS) {
-      const service = await this.loadActiveService(order.serviceId);
+    const service = await this.loadActiveService(order.serviceId);
 
-      if (service.requiresAsset && !order.assetId) {
-        throw new BadRequestException(
-          'This service requires an asset before the order can be executed.',
-        );
-      }
+    // Services that consume an asset cannot start being executed without one.
+    if (
+      toState?.category === WorkflowStateCategory.IN_PROGRESS &&
+      service.requiresAsset &&
+      !order.assetId
+    ) {
+      throw new BadRequestException(
+        'This service requires an asset before the order can be executed.',
+      );
+    }
+
+    // The cancellation reason is sent to the requester, so it cannot be empty.
+    if (
+      toState?.category === WorkflowStateCategory.CANCELLED &&
+      !dto.note?.trim()
+    ) {
+      throw new BadRequestException(
+        'A reason (note) is required to cancel a service order.',
+      );
     }
 
     const data: any = { currentStateId: dto.toStateId };
@@ -489,6 +513,11 @@ export class ServiceOrdersService {
         serviceOrderId: id,
         stateId: dto.toStateId,
       });
+      await this.notify(order, service.name, 'COMPLETED');
+    }
+
+    if (toState?.category === WorkflowStateCategory.CANCELLED) {
+      await this.notify(order, service.name, 'CANCELLED', dto.note);
     }
 
     return this.findOne(id);
@@ -518,6 +547,7 @@ export class ServiceOrdersService {
       status: current?.name ?? null,
       statusCategory: current?.category ?? null,
       requesterName: order.requesterName,
+      activity: order.activity,
       address: order.address,
       // Geocode result so the citizen can see the pin on the tracking map.
       addressFormatted: order.addressFormatted,
@@ -663,11 +693,72 @@ export class ServiceOrdersService {
   private async loadActiveService(serviceId: string) {
     const service = await this.prisma.client.service.findFirst({
       where: { id: serviceId, deletedAt: null, isActive: true },
+      include: { assetCategory: { select: { kind: true } } },
     });
     if (!service) {
       throw new NotFoundException('Service not found or inactive.');
     }
     return service;
+  }
+
+  /**
+   * Dumpster services must state what the dumpster is for; other services have no
+   * activity, so anything sent is discarded rather than stored as noise.
+   */
+  private resolveActivity(
+    service: { assetCategory?: { kind: AssetKind } | null },
+    activity?: Activity,
+  ): Activity | null {
+    if (!requiresActivity(service.assetCategory?.kind)) {
+      return null;
+    }
+
+    if (!activity) {
+      throw new BadRequestException(
+        'This service requires an activity (CLEANING, TREE, CONSTRUCTION or GROUND).',
+      );
+    }
+
+    return activity;
+  }
+
+  /**
+   * Notifies the requester about the order's lifecycle. Best-effort: a mail/broker
+   * failure must never roll back the operation that triggered it.
+   */
+  private async notify(
+    order: {
+      requesterEmail: string | null;
+      requesterName: string;
+      protocol: string;
+      activity: Activity | null;
+    },
+    serviceName: string,
+    variant: ServiceOrderMailData['variant'],
+    reason?: string | null,
+  ) {
+    if (!order.requesterEmail) {
+      return;
+    }
+
+    try {
+      await this.mailQueue.sendServiceOrderEmail({
+        variant,
+        to: order.requesterEmail,
+        name: order.requesterName,
+        protocol: order.protocol,
+        serviceName,
+        activity: order.activity,
+        // Usage guidance only makes sense when opening a dumpster order.
+        rules:
+          variant === 'CREATED' && order.activity
+            ? getActivityRules(order.activity)
+            : undefined,
+        reason,
+      });
+    } catch {
+      // Swallowed on purpose: notifications are not part of the transaction.
+    }
   }
 
   private async initialState(workflowId: string) {

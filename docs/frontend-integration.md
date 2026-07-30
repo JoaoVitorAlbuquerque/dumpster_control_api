@@ -402,6 +402,7 @@ consuma `GET /workflows/:id` e ordene os estados por `order`.
   "requesterEmail": "…?",
   "address": "Av. Brasil, 500",
   "assetId": "uuid?",
+  "activity": "CONSTRUCTION?",
   "priority": "LOW?",
   "description": "…?"
 }
@@ -497,7 +498,35 @@ Retorno (formato map-friendly, mesmo estilo de `/requests/map/delivered`):
 Só entram OS com `geocodeStatus: DONE` e coordenadas preenchidas — não é preciso
 filtrar nulos no cliente.
 
-### 8.3 Ativo da OS (caçamba, caminhão, máquina…)
+### 8.3 Atividade da caçamba (select condicional)
+
+Serviços de caçamba pedem **para que a caçamba será usada**. O backend informa quando
+renderizar o campo — o front não precisa saber quais serviços são de caçamba:
+
+- `GET /services`, `GET /services/:id` e `GET /public/services` retornam
+  **`requiresActivity: boolean`**.
+- Quando `true`, renderize um **select obrigatório** com os valores do enum `Activity`:
+
+  | Valor | Label |
+  | --- | --- |
+  | `CLEANING` | Limpeza |
+  | `TREE` | Árvore |
+  | `CONSTRUCTION` | Construção |
+  | `GROUND` | Terra |
+
+- Vale para **os dois fluxos**: OS interna (`POST /service-orders`) e portal do cidadão
+  (`POST /public/service-orders`).
+- Omitir `activity` num serviço com `requiresActivity: true` → **`400`**.
+- Em serviços que não são de caçamba o campo é **ignorado** (gravado como `null`), então
+  não precisa limpá-lo ao trocar de serviço no formulário.
+
+> A regra é derivada: `requiresActivity` é `true` quando a categoria de ativo do serviço
+> (`assetCategoryId`) é do tipo `DUMPSTER`. Ou seja, basta o ADMIN vincular a categoria
+> certa ao serviço — não há um segundo campo para manter em sincronia.
+
+`activity` volta na OS (`findAll`, `findOne`) e também na consulta pública por protocolo.
+
+### 8.4 Ativo da OS (caçamba, caminhão, máquina…)
 
 Uma OS pode ter **um ativo** que a atende. É **opcional na criação** e pode ser
 atribuído depois, tipicamente quando o serviço vai ser executado. O **portal do cidadão
@@ -534,14 +563,35 @@ não pede ativo** — quem atribui é sempre o staff.
 O `409` é a proteção contra dois ADMINs pegando a mesma caçamba ao mesmo tempo: o
 segundo recebe conflito. Trate recarregando `available-assets`.
 
+### 8.5 E-mails automáticos ao solicitante
+
+Se a OS foi aberta **com e-mail** (`requesterEmail` no fluxo interno, `email` no portal
+do cidadão), o solicitante é notificado automaticamente em três momentos:
+
+| Evento | Quando dispara | Conteúdo |
+| --- | --- | --- |
+| **Abertura** | criação da OS (interna ou pública) | protocolo, serviço e, em caçamba, a atividade + orientações de uso |
+| **Conclusão** | transição para estado de categoria `DONE` | confirmação do atendimento |
+| **Cancelamento** | transição para categoria `CANCELLED` | **motivo do cancelamento** |
+
+Sem e-mail informado, nada é enviado — o resto do fluxo segue normalmente.
+
+⚠️ **Cancelar agora exige o motivo.** `PATCH /service-orders/:id/transition` para um
+estado de categoria `CANCELLED` **requer o campo `note`** (não vazio), pois ele é o texto
+enviado ao solicitante. Sem ele a API devolve `400`. Na tela de cancelamento, torne o
+campo "motivo" obrigatório.
+
+O envio é assíncrono (fila `mail`) e **best-effort**: uma falha no e-mail nunca desfaz a
+criação nem a transição.
+
 ---
 
 ## 9. Portal do Cidadão (NOVO, **público**, exige `x-tenant`) — `/public`
 
 | Método | Rota                                        | Body                                                                                     | Retorno                        |
 | ------ | ------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------ |
-| GET    | `/public/services`                          | —                                                                                        | catálogo de serviços com `allowsCitizenRequest` (`[{ id, name, description, group }]`) |
-| POST   | `/public/service-orders`                    | `{ serviceId, name, contact?, cpf?, email?, address?, description? }` (**sem coordenadas**) | `{ protocol, status, address, geocodeStatus }` |
+| GET    | `/public/services`                          | —                                                                                        | catálogo de serviços com `allowsCitizenRequest` (`[{ id, name, description, group, requiresActivity }]`) |
+| POST   | `/public/service-orders`                    | `{ serviceId, name, contact?, cpf?, email?, address?, activity?, description? }` (**sem coordenadas**) | `{ protocol, status, address, geocodeStatus }` |
 | GET    | `/public/service-orders/:protocol`          | —                                                                                        | andamento + timeline (abaixo)  |
 | POST   | `/public/service-orders/:protocol/rating`   | `{ rating: 1..5, comment? }`                                                              | `{ ok: true }`                 |
 
@@ -554,6 +604,7 @@ segundo recebe conflito. Trate recarregando `available-assets`.
   "status": "Triagem",
   "statusCategory": "OPEN",
   "requesterName": "…",
+  "activity": "CONSTRUCTION",
   "address": "Av. Brasil, 500",
   "addressFormatted": "Av. Brasil, 500 - Centro, Moreira Sales - PR",
   "latitude": -24.06,
@@ -619,5 +670,7 @@ Não precisam de UI, mas ficam registrados para conhecimento.
 - [ ] Select de ativo na OS via `GET /services/:id/available-assets` + tratamento de `409` (seção 8.3).
 - [ ] Cadastro de serviço com `assetCategoryId` e `requiresAsset`; renomear `category` → `group`.
 - [ ] Editor de workflow (renomear, reordenar, add/remover estados e transições) via `PATCH /workflows/:id`.
+- [ ] Select de atividade condicional a `requiresActivity` (seção 8.3), nos dois fluxos.
+- [ ] Campo "motivo" obrigatório na tela de cancelamento de OS (seção 8.5).
 - [ ] Telas novas: Tenants, Ativos+Anexos, Categorias, Serviços, Workflows, Ordens de Serviço, Portal do Cidadão.
 - [ ] Referência final sempre no **Swagger `/docs`**.

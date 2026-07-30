@@ -515,6 +515,9 @@ model ServiceOrder {
   /// Asset serving this order. Kept after completion as the historical record of
   /// which asset was used (the asset itself is released back to AVAILABLE).
   assetId            String?   @map("asset_id") @db.Uuid
+  /// What the dumpster will be used for. Only collected for services whose asset
+  /// category is of kind DUMPSTER; null for every other service.
+  activity           Activity?
   priority           Priority  @default(LOW)
   description        String?
   scheduledFor       DateTime? @map("scheduled_for")

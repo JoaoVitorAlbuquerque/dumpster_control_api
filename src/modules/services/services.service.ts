@@ -8,6 +8,7 @@ import { AssetsService } from 'src/modules/assets/assets.service';
 import { PrismaService } from 'src/shared/database/prisma.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
 import { CreateServiceDto, UpdateServiceDto } from './dto/service.dto';
+import { requiresActivity } from './requires-activity';
 import { WorkflowsService } from './workflows.service';
 
 @Injectable()
@@ -52,11 +53,19 @@ export class ServicesService {
     }
   }
 
-  findAll() {
-    return this.prisma.client.service.findMany({
+  async findAll() {
+    const services = await this.prisma.client.service.findMany({
       where: { deletedAt: null },
+      include: {
+        assetCategory: { select: { id: true, name: true, kind: true } },
+      },
       orderBy: { name: 'asc' },
     });
+
+    return services.map((s) => ({
+      ...s,
+      requiresActivity: requiresActivity(s.assetCategory?.kind),
+    }));
   }
 
   async findOne(id: string) {
@@ -72,7 +81,10 @@ export class ServicesService {
       throw new NotFoundException('Service not found.');
     }
 
-    return service;
+    return {
+      ...service,
+      requiresActivity: requiresActivity(service.assetCategory?.kind),
+    };
   }
 
   async update(id: string, dto: UpdateServiceDto) {
@@ -125,12 +137,24 @@ export class ServicesService {
   }
 
   /** Public catalog: services a citizen may request. */
-  listCitizenServices() {
-    return this.prisma.client.service.findMany({
+  async listCitizenServices() {
+    const services = await this.prisma.client.service.findMany({
       where: { deletedAt: null, isActive: true, allowsCitizenRequest: true },
-      select: { id: true, name: true, description: true, group: true },
+      select: {
+        id: true,
+        name: true,
+        description: true,
+        group: true,
+        assetCategory: { select: { kind: true } },
+      },
       orderBy: { name: 'asc' },
     });
+
+    // The citizen form needs to know whether to render the activity select.
+    return services.map(({ assetCategory, ...s }) => ({
+      ...s,
+      requiresActivity: requiresActivity(assetCategory?.kind),
+    }));
   }
 
   /** Guards against pointing a service at a category from another tenant. */

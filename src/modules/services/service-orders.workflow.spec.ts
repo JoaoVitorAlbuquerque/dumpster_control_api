@@ -6,6 +6,7 @@ import { Role } from '@prisma/client';
 
 import { AssetsService } from 'src/modules/assets/assets.service';
 import { GeocodeQueue } from 'src/queues/geocode.queue';
+import { MailQueue } from 'src/queues/mail.queue';
 import { StorageService } from 'src/shared/storage/storage.service';
 import { PrismaService } from 'src/shared/database/prisma.service';
 import { DomainEventBus } from 'src/shared/events/event-bus.service';
@@ -39,7 +40,21 @@ describe('Service orders workflow (integration)', () => {
   const geocodeQueue = {
     enqueueServiceOrder: jest.fn().mockResolvedValue(undefined),
   } as unknown as GeocodeQueue;
-  const orders = new ServiceOrdersService(prisma, ctx, eventBus, geocodeQueue);
+  // Captures the notifications that would be queued, without touching Redis.
+  const mailQueue = {
+    sendServiceOrderEmail: jest.fn().mockResolvedValue(undefined),
+  } as unknown as MailQueue;
+  const sentMails = () =>
+    (mailQueue.sendServiceOrderEmail as jest.Mock).mock.calls.map(
+      ([data]) => data,
+    );
+  const orders = new ServiceOrdersService(
+    prisma,
+    ctx,
+    eventBus,
+    geocodeQueue,
+    mailQueue,
+  );
 
   let tenantId: string;
 
@@ -164,6 +179,180 @@ describe('Service orders workflow (integration)', () => {
       await orders.create({ serviceId: service.id, requesterName: 'Beltrano' });
 
       expect(geocodeQueue.enqueueServiceOrder).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('dumpster activity and notifications', () => {
+    /** A service backed by a DUMPSTER category — the trigger for the activity field. */
+    const makeDumpsterService = async (extra: Record<string, any> = {}) => {
+      const category = await prisma.client.assetCategory.create({
+        data: {
+          tenantId,
+          kind: 'DUMPSTER',
+          name: `cat-${randomUUID().slice(0, 8)}`,
+        },
+      });
+
+      return services.create({
+        code: `svc-${randomUUID().slice(0, 8)}`,
+        name: 'Coleta de entulho',
+        assetCategoryId: category.id,
+        allowsCitizenRequest: true,
+        ...extra,
+      });
+    };
+
+    beforeEach(() =>
+      (mailQueue.sendServiceOrderEmail as jest.Mock).mockClear(),
+    );
+
+    it('flags dumpster services and requires the activity', async () => {
+      await run(async () => {
+        const service = await makeDumpsterService();
+
+        // The catalog tells the client to render the activity select.
+        const detail = await services.findOne(service.id);
+        expect(detail.requiresActivity).toBe(true);
+        const citizenCatalog = await services.listCitizenServices();
+        expect(
+          citizenCatalog.find((s) => s.id === service.id)?.requiresActivity,
+        ).toBe(true);
+
+        await expect(
+          orders.create({ serviceId: service.id, requesterName: 'Fulano' }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        const order = await orders.create({
+          serviceId: service.id,
+          requesterName: 'Fulano',
+          activity: 'CONSTRUCTION',
+        });
+        expect(order.activity).toBe('CONSTRUCTION');
+      });
+    });
+
+    it('ignores the activity on services that are not dumpster-backed', async () => {
+      await run(async () => {
+        const service = await services.create({
+          code: `svc-${randomUUID().slice(0, 8)}`,
+          name: 'Poda de árvore',
+        });
+
+        expect((await services.findOne(service.id)).requiresActivity).toBe(
+          false,
+        );
+
+        const order = await orders.create({
+          serviceId: service.id,
+          requesterName: 'Fulano',
+          activity: 'CLEANING',
+        });
+
+        expect(order.activity).toBeNull();
+      });
+    });
+
+    it('emails the requester on opening, with the dumpster guidance', async () => {
+      await run(async () => {
+        const service = await makeDumpsterService();
+
+        await orders.createPublic({
+          serviceId: service.id,
+          name: 'Cidadão',
+          email: 'cidadao@example.com',
+          activity: 'TREE',
+        });
+
+        const [mail] = sentMails();
+        expect(mail).toMatchObject({
+          variant: 'CREATED',
+          to: 'cidadao@example.com',
+          serviceName: 'Coleta de entulho',
+          activity: 'TREE',
+        });
+        expect(mail.rules.length).toBeGreaterThan(0);
+      });
+    });
+
+    it('does not email when no address for it was given', async () => {
+      await run(async () => {
+        const service = await makeDumpsterService();
+
+        await orders.create({
+          serviceId: service.id,
+          requesterName: 'Sem e-mail',
+          activity: 'GROUND',
+        });
+
+        expect(sentMails()).toHaveLength(0);
+      });
+    });
+
+    it('requires a reason to cancel and forwards it in the email', async () => {
+      await run(async () => {
+        const workflowId = await workflows.ensureDefaultWorkflowId();
+        const workflow = await workflows.findOne(workflowId);
+        const cancelado = workflow.states.find((s) => s.name === 'Cancelado')!;
+
+        const service = await makeDumpsterService();
+        const order = await orders.create({
+          serviceId: service.id,
+          requesterName: 'Fulano',
+          requesterEmail: 'fulano@example.com',
+          activity: 'CLEANING',
+        });
+
+        await expect(
+          orders.transition(order.id, { toStateId: cancelado.id }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        await orders.transition(order.id, {
+          toStateId: cancelado.id,
+          note: 'Endereço fora do município.',
+        });
+
+        expect(sentMails()).toContainEqual(
+          expect.objectContaining({
+            variant: 'CANCELLED',
+            to: 'fulano@example.com',
+            reason: 'Endereço fora do município.',
+          }),
+        );
+      });
+    });
+
+    it('emails the requester when the order is completed', async () => {
+      await run(async () => {
+        const workflowId = await workflows.ensureDefaultWorkflowId();
+        const workflow = await workflows.findOne(workflowId);
+        const byName = (n: string) =>
+          workflow.states.find((s) => s.name === n)!.id;
+
+        const service = await makeDumpsterService();
+        const order = await orders.create({
+          serviceId: service.id,
+          requesterName: 'Fulano',
+          requesterEmail: 'fulano@example.com',
+          activity: 'CLEANING',
+        });
+
+        for (const state of [
+          'Triagem',
+          'Aprovação',
+          'Agendamento',
+          'Execução',
+          'Finalização',
+        ]) {
+          await orders.transition(order.id, { toStateId: byName(state) });
+        }
+
+        expect(sentMails()).toContainEqual(
+          expect.objectContaining({
+            variant: 'COMPLETED',
+            to: 'fulano@example.com',
+          }),
+        );
+      });
     });
   });
 
@@ -358,6 +547,8 @@ describe('Service orders workflow (integration)', () => {
         const order = await orders.create({
           serviceId: service.id,
           requesterName: 'Fulano',
+          // Dumpster-backed service, so the activity is mandatory.
+          activity: 'CLEANING',
           assetId: asset.id,
         });
 
@@ -388,6 +579,7 @@ describe('Service orders workflow (integration)', () => {
         const order = await orders.create({
           serviceId: service.id,
           requesterName: 'Fulano',
+          activity: 'CLEANING',
         });
 
         await expect(
@@ -413,6 +605,7 @@ describe('Service orders workflow (integration)', () => {
         const first = await orders.create({
           serviceId: service.id,
           requesterName: 'Primeiro',
+          activity: 'CLEANING',
           assetId: asset.id,
         });
         expect(first.assetId).toBe(asset.id);
@@ -420,6 +613,7 @@ describe('Service orders workflow (integration)', () => {
         const second = await orders.create({
           serviceId: service.id,
           requesterName: 'Segundo',
+          activity: 'CLEANING',
         });
 
         await expect(
@@ -481,11 +675,13 @@ describe('Service orders workflow (integration)', () => {
         const order = await orders.create({
           serviceId: service.id,
           requesterName: 'Fulano',
+          activity: 'CLEANING',
           assetId: asset.id,
         });
 
         const finished = await orders.transition(order.id, {
           toStateId: cancelado.id,
+          note: 'Solicitante desistiu.',
         });
 
         // Asset is back in the pool, but the order keeps the historical link.

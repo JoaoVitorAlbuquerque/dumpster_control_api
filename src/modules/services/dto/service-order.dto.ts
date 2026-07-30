@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Priority } from '@prisma/client';
+import { Activity, Priority } from '@prisma/client';
 import {
   IsEnum,
   IsInt,
@@ -52,6 +52,15 @@ export class CreateServiceOrderDto {
   @IsUUID()
   assetId?: string;
 
+  @ApiPropertyOptional({
+    enum: Activity,
+    description:
+      'Uso da caçamba (Limpeza/Árvore/Construção/Terra). Obrigatório quando o serviço é de caçamba (`requiresActivity: true`); ignorado nos demais.',
+  })
+  @IsOptional()
+  @IsEnum(Activity)
+  activity?: Activity;
+
   @ApiPropertyOptional({ enum: Priority })
   @IsOptional()
   @IsEnum(Priority)
@@ -95,6 +104,15 @@ export class PublicCreateServiceOrderDto {
   @IsOptional()
   @IsString()
   address?: string;
+
+  @ApiPropertyOptional({
+    enum: Activity,
+    description:
+      'Uso da caçamba. Obrigatório quando o serviço tem `requiresActivity: true` (ver GET /public/services).',
+  })
+  @IsOptional()
+  @IsEnum(Activity)
+  activity?: Activity;
 
   @ApiPropertyOptional()
   @IsOptional()

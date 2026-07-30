@@ -37,4 +37,23 @@ export class MailQueue {
   sendAlertAbuseRequestEmail(data: { alertReasons: string[] }) {
     return this.queue.add('alert-abuse-request', data, { attempts: 3 });
   }
+
+  /** Service-order lifecycle: opening, completion and cancellation. */
+  sendServiceOrderEmail(data: ServiceOrderMailData) {
+    return this.queue.add('service-order', data, {
+      attempts: 3,
+      backoff: { type: 'exponential', delay: 2000 },
+    });
+  }
+}
+
+export interface ServiceOrderMailData {
+  variant: 'CREATED' | 'COMPLETED' | 'CANCELLED';
+  to: string;
+  name: string;
+  protocol: string;
+  serviceName: string;
+  activity?: string | null;
+  rules?: string[];
+  reason?: string | null;
 }
