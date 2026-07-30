@@ -372,11 +372,17 @@ export class ServiceOrdersService {
     await this.loadOrder(id);
 
     const assignee = await this.prisma.client.account.findFirst({
-      where: { id: dto.assignedToId, isActive: true },
+      where: {
+        id: dto.assignedToId,
+        isActive: true,
+        role: Role.OPERATOR,
+      },
       select: { id: true },
     });
     if (!assignee) {
-      throw new BadRequestException('Assignee account not found.');
+      throw new BadRequestException(
+        'Active OPERATOR assignee account not found.',
+      );
     }
 
     await this.prisma.client.serviceOrder.update({

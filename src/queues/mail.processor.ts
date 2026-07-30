@@ -63,6 +63,21 @@ export class MailProcessor extends WorkerHost {
         });
       }
 
+      if (job.name === 'account-invite') {
+        const { to, name, link } = job.data;
+        await this.resend.emails.send({
+          from,
+          to,
+          subject: 'Convite para acessar a plataforma',
+          html: `
+            <p>Olá, ${name}.</p>
+            <p>Sua conta foi criada. Defina sua senha pelo link abaixo, válido por 24 horas:</p>
+            <p><a href="${link}">${link}</a></p>
+            <p>Se você não esperava este convite, ignore este e-mail.</p>
+          `,
+        });
+      }
+
       if (job.name === 'new-request') {
         const { to, name, protocol, activity, rules } = job.data;
 

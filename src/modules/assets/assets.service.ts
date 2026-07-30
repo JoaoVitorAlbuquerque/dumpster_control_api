@@ -19,6 +19,9 @@ import { UpdateAssetDto } from './dto/update-asset.dto';
 
 const EXT_INCLUDE = {
   category: true,
+  responsible: {
+    select: { id: true, name: true, role: true },
+  },
   vehicle: true,
   machine: true,
   dumpster: true,
@@ -44,6 +47,10 @@ export class AssetsService {
   async create(dto: CreateAssetDto, userId?: string) {
     const tenantId = this.tenantContext.tenantId;
     const hasLocation = dto.latitude != null && dto.longitude != null;
+
+    if (dto.responsibleId) {
+      await this.validateResponsible(dto.responsibleId);
+    }
 
     const data: any = {
       tenantId,
@@ -189,6 +196,10 @@ export class AssetsService {
   async update(id: string, dto: UpdateAssetDto, userId?: string) {
     const before = await this.loadAsset(id);
     const tenantId = this.tenantContext.tenantId;
+
+    if (dto.responsibleId) {
+      await this.validateResponsible(dto.responsibleId);
+    }
 
     const data: any = {};
     if (dto.code !== undefined) data.code = dto.code;
@@ -417,6 +428,23 @@ export class AssetsService {
     }
 
     return asset;
+  }
+
+  private async validateResponsible(responsibleId: string) {
+    const responsible = await this.prisma.client.account.findFirst({
+      where: {
+        id: responsibleId,
+        isActive: true,
+        role: { in: ['ADMIN', 'OPERATOR'] },
+      },
+      select: { id: true },
+    });
+
+    if (!responsible) {
+      throw new NotFoundException(
+        'Active ADMIN or OPERATOR responsible account not found.',
+      );
+    }
   }
 
   private recordEvent(

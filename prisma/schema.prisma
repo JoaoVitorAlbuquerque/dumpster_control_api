@@ -136,16 +136,17 @@ model Tenant {
 }
 
 model Account {
-  id        String   @id @default(uuid()) @db.Uuid
-  tenantId  String   @map("tenant_id") @db.Uuid
-  name      String
-  cpf       String
-  email     String
-  password  String
-  role      Role     @default(USER)
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
-  isActive  Boolean  @default(true) @map("is_active")
+  id                    String    @id @default(uuid()) @db.Uuid
+  tenantId              String    @map("tenant_id") @db.Uuid
+  name                  String
+  cpf                   String
+  email                 String
+  password              String
+  passwordInitializedAt DateTime? @map("password_initialized_at")
+  role                  Role      @default(USER)
+  createdAt             DateTime  @default(now()) @map("created_at")
+  updatedAt             DateTime  @updatedAt @map("updated_at")
+  isActive              Boolean   @default(true) @map("is_active")
 
   tenant                Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   refreshTokens         RefreshToken[]

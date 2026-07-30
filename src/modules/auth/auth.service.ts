@@ -55,6 +55,10 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials.');
     }
 
+    if (!account.isActive || !account.passwordInitializedAt) {
+      throw new UnauthorizedException('Invalid credentials.');
+    }
+
     const isPasswordValid = await compare(password, account.password);
 
     if (!isPasswordValid) {
@@ -89,6 +93,7 @@ export class AuthService {
         cpf,
         email,
         password: hashedPassword,
+        passwordInitializedAt: new Date(),
         role: Role.USER,
       },
     });
@@ -217,6 +222,65 @@ export class AuthService {
       where: { accountId: userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+
+    return { ok: true };
+  }
+
+  async acceptInvite(token: string, newPassword: string) {
+    let payload: {
+      sub: string;
+      tenantId: string;
+      jti: string;
+      purpose: string;
+    };
+
+    try {
+      payload = await this.jwtService.verifyAsync(token, {
+        secret: env.jwtResetSecret,
+      });
+    } catch {
+      throw new UnauthorizedException('Invalid or expired invite.');
+    }
+
+    if (
+      payload.purpose !== 'account-invite' ||
+      !payload.tenantId ||
+      payload.tenantId !== this.tenantContext.tenantId
+    ) {
+      throw new UnauthorizedException('Invalid or expired invite.');
+    }
+
+    const inviteKey = `account-invite:${payload.sub}`;
+    const expectedJtiHash = await redis.get(inviteKey);
+    const presentedJtiHash = this.hashToken(payload.jti);
+
+    if (!expectedJtiHash || expectedJtiHash !== presentedJtiHash) {
+      throw new UnauthorizedException(
+        'Invite is invalid, expired or already used.',
+      );
+    }
+
+    const account = await this.prisma.client.account.findFirst({
+      where: {
+        id: payload.sub,
+        isActive: true,
+        passwordInitializedAt: null,
+      },
+      select: { id: true },
+    });
+
+    if (!account) {
+      throw new UnauthorizedException(
+        'Invite is invalid, expired or already used.',
+      );
+    }
+
+    const password = await hash(newPassword, 12);
+    await this.prisma.client.account.update({
+      where: { id: account.id },
+      data: { password, passwordInitializedAt: new Date() },
+    });
+    await redis.del(inviteKey);
 
     return { ok: true };
   }

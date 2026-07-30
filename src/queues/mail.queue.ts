@@ -17,6 +17,13 @@ export class MailQueue {
     return this.queue.add('welcome', data, { attempts: 3 });
   }
 
+  sendAccountInviteEmail(data: { to: string; name: string; link: string }) {
+    return this.queue.add('account-invite', data, {
+      attempts: 5,
+      backoff: { type: 'exponential', delay: 2000 },
+    });
+  }
+
   sendNewRequestEmail(data: {
     to: string;
     name: string;

@@ -1,10 +1,19 @@
 import { InternalServerErrorException } from '@nestjs/common';
 
+import { env } from '../config/env';
 import { StorageService } from './storage.service';
 
-// No S3_BUCKET is configured in the test environment, so the service must fail closed.
 describe('StorageService (unconfigured)', () => {
-  const service = new StorageService();
+  let service: StorageService;
+
+  beforeAll(() => {
+    jest.spyOn(env, 'isStorageConfigured', 'get').mockReturnValue(false);
+    service = new StorageService();
+  });
+
+  afterAll(() => {
+    jest.restoreAllMocks();
+  });
 
   it('reports itself as not configured', () => {
     expect(service.isConfigured).toBe(false);

@@ -8,6 +8,7 @@ import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { SigninDto } from './dto/sign-in.dto';
+import { AcceptInviteDto } from './dto/accept-invite.dto';
 import { SignupDto } from './dto/sign-up.dto';
 
 @ApiTags('Auth')
@@ -60,5 +61,13 @@ export class AuthController {
   @Post('reset-password')
   resetPassword(@Body() dto: ResetPasswordDto) {
     return this.authService.resetPassword(dto.token, dto.newPassword);
+  }
+
+  @ApiOperation({
+    summary: 'Define a senha inicial de uma conta criada por convite.',
+  })
+  @Post('accept-invite')
+  acceptInvite(@Body() dto: AcceptInviteDto) {
+    return this.authService.acceptInvite(dto.token, dto.newPassword);
   }
 }

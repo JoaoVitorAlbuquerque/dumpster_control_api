@@ -1,14 +1,11 @@
+import { ApiProperty } from '@nestjs/swagger';
+import { Role } from '@prisma/client';
 import {
-  IsBoolean,
   IsEmail,
   IsEnum,
   IsNotEmpty,
-  IsOptional,
   IsString,
-  MinLength,
 } from 'class-validator';
-import { ApiProperty } from '@nestjs/swagger';
-import { Role } from 'src/modules/auth/entities/Role';
 
 export class CreateAccountDto {
   @ApiProperty()
@@ -16,35 +13,16 @@ export class CreateAccountDto {
   @IsNotEmpty()
   name: string;
 
-  @ApiProperty()
+  @ApiProperty({ description: 'CPF usado somente no cadastro e autenticação.' })
   @IsString()
   @IsNotEmpty()
   cpf: string;
 
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
   @IsEmail()
   email: string;
 
-  @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
-  @MinLength(8)
-  password: string;
-
-  @ApiProperty({
-    enum: Role,
-    default: Role.USER,
-    required: false,
-    description: 'Role of the account',
-  })
+  @ApiProperty({ enum: [Role.ADMIN, Role.OPERATOR, Role.USER] })
   @IsEnum(Role)
-  @IsOptional()
-  role?: Role;
-
-  @ApiProperty()
-  @IsBoolean()
-  @IsOptional()
-  isActive?: boolean;
+  role: Role;
 }

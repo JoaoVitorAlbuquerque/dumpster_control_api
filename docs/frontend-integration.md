@@ -107,6 +107,34 @@ Monte a navegação a partir do `role` do JWT. `403` da API = fallback de segura
 
 ---
 
+## 3.1 Gestão e opções de usuários
+
+As rotas são isoladas pelo tenant do JWT. CPF, senha e tokens nunca são devolvidos.
+
+### Administração (`ADMIN`; `SUPER_ADMIN` é bloqueado)
+
+- `GET /accounts?search=&role=&isActive=&page=1&limit=10` retorna
+  `{ data, totalCount }`, com `id`, `name`, `email`, `role`, `isActive`,
+  `invitationPending`, `createdAt` e `updatedAt`.
+- `POST /accounts` recebe `{ name, cpf, email, role }`, cria a conta e envia convite
+  de 24 horas para definição da senha.
+- `PATCH /accounts/:id` aceita apenas `{ name?, role?, isActive? }`; o administrador
+  não pode editar a própria conta.
+- `POST /accounts/:id/resend-invite` substitui um convite pendente.
+- O link abre `/accept-invite?token=...`; a tela envia `{ token, newPassword }` para
+  `POST /auth/accept-invite`.
+
+### Selects (`ADMIN` e `OPERATOR`; `SUPER_ADMIN` é bloqueado)
+
+`GET /accounts/options?context=...` retorna somente `[{ id, name, role }]`:
+
+- `SERVICE_ORDER_ASSIGNEE`: operadores ativos;
+- `ASSET_RESPONSIBLE`: administradores e operadores ativos.
+
+A API repete a validação de papel e status ao salvar a associação.
+
+---
+
 ## 4. Tenants — onboarding de prefeituras (NOVO, só `SUPER_ADMIN`)
 
 `/tenants`, autenticado, `@Roles(SUPER_ADMIN)`.
