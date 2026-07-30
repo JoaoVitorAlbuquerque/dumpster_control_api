@@ -19,10 +19,7 @@ import { AccountsRepository } from 'src/shared/database/repositories/accounts.re
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { CreateAccountDto } from './dto/create-account.dto';
-import {
-  AccountOptionContext,
-  ListAccountsDto,
-} from './dto/list-accounts.dto';
+import { AccountOptionContext, ListAccountsDto } from './dto/list-accounts.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 
 const SAFE_ACCOUNT_SELECT = {
@@ -36,11 +33,7 @@ const SAFE_ACCOUNT_SELECT = {
   updatedAt: true,
 } as const;
 
-const MANAGEABLE_ROLES = new Set<Role>([
-  Role.ADMIN,
-  Role.OPERATOR,
-  Role.USER,
-]);
+const MANAGEABLE_ROLES = new Set<Role>([Role.ADMIN, Role.OPERATOR, Role.USER]);
 
 const redis = new Redis({
   host: env.redisHost,
@@ -270,7 +263,12 @@ export class AccountsService {
     );
 
     const key = `account-invite:${account.id}`;
-    await redis.set(key, createHash('sha256').update(jti).digest('hex'), 'EX', 86400);
+    await redis.set(
+      key,
+      createHash('sha256').update(jti).digest('hex'),
+      'EX',
+      86400,
+    );
 
     const link = `${env.frontUrl}/accept-invite?token=${encodeURIComponent(token)}`;
     await this.mailQueue.sendAccountInviteEmail({
@@ -294,9 +292,7 @@ export class AccountsService {
   private requireTenantStaff() {
     if (
       !this.tenantContext.tenantId ||
-      !([Role.ADMIN, Role.OPERATOR] as Role[]).includes(
-        this.tenantContext.role,
-      )
+      !([Role.ADMIN, Role.OPERATOR] as Role[]).includes(this.tenantContext.role)
     ) {
       throw new ForbiddenException('Account options are not available.');
     }

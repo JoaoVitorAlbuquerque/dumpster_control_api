@@ -48,6 +48,7 @@ export class TenantsService {
         email: dto.adminEmail,
         cpf: dto.adminCpf,
         password: hashedPassword,
+        passwordInitializedAt: new Date(),
         role: Role.ADMIN,
       },
       select: { id: true, name: true, email: true, role: true },

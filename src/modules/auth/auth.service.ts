@@ -214,7 +214,7 @@ export class AuthService {
     const passwordHash = await hash(newPassword, 12);
     await this.accountsRepo.update({
       where: { id: userId },
-      data: { password: passwordHash },
+      data: { password: passwordHash, passwordInitializedAt: new Date() },
     });
 
     // Revoke all sessions so the user must log in again.

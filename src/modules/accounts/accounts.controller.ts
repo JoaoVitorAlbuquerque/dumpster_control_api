@@ -9,21 +9,14 @@ import {
   Query,
   Req,
 } from '@nestjs/common';
-import {
-  ApiBearerAuth,
-  ApiOperation,
-  ApiTags,
-} from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 
 import { ActiveUserId } from 'src/shared/decorators/ActiveUserId';
 import { Roles } from 'src/shared/decorators/Roles';
 import { AccountsService } from './accounts.service';
 import { CreateAccountDto } from './dto/create-account.dto';
-import {
-  AccountOptionsDto,
-  ListAccountsDto,
-} from './dto/list-accounts.dto';
+import { AccountOptionsDto, ListAccountsDto } from './dto/list-accounts.dto';
 import { UpdateAccountDto } from './dto/update-account.dto';
 
 @ApiTags('Accounts')
