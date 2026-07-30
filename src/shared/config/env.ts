@@ -115,6 +115,18 @@ class Env {
   @IsOptional()
   s3PresignExpiresIn: string = '900';
 
+  // Dedicated bucket for non-confidential assets served through the CDN (service
+  // cover images). It is still private: only CloudFront reads it, via OAC.
+  @IsString()
+  @IsOptional()
+  s3PublicBucket?: string;
+
+  // CloudFront domain in front of the bucket above (e.g. d111.cloudfront.net or a
+  // custom domain). Without it, those URLs fall back to short-lived pre-signed links.
+  @IsString()
+  @IsOptional()
+  cdnDomainName?: string;
+
   // Domain-event fan-out. When an external bus is named (EventBridge in Phase 7),
   // the ExternalEventPublisher forwards domain events to it; otherwise events stay
   // in-process (EventEmitter only). Kept optional so the app boots without it.
@@ -132,6 +144,14 @@ class Env {
 
   get isExternalEventBusConfigured(): boolean {
     return !!this.eventBusName;
+  }
+
+  get isPublicStorageConfigured(): boolean {
+    return !!this.s3PublicBucket;
+  }
+
+  get isCdnConfigured(): boolean {
+    return !!this.cdnDomainName;
   }
 
   get s3ForcePathStyle(): boolean {
@@ -182,6 +202,8 @@ export const env: Env = plainToInstance(
     s3ForcePathStyleRaw: process.env.S3_FORCE_PATH_STYLE,
     s3PresignExpiresIn: process.env.S3_PRESIGN_EXPIRES,
     eventBusName: process.env.EVENT_BUS_NAME,
+    s3PublicBucket: process.env.S3_PUBLIC_BUCKET,
+    cdnDomainName: process.env.CDN_DOMAIN_NAME,
   },
   { exposeUnsetFields: false },
 );

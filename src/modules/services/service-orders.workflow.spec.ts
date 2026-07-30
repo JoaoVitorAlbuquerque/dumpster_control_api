@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
 
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Role } from '@prisma/client';
 
@@ -26,9 +30,20 @@ describe('Service orders workflow (integration)', () => {
   const ctx = new TenantContextService();
   const prisma = new PrismaService(ctx);
   const workflows = new WorkflowsService(prisma, ctx);
-  // Storage is only used by attachments, which these tests do not touch.
-  const assets = new AssetsService(prisma, {} as StorageService, ctx);
-  const services = new ServicesService(prisma, workflows, ctx, assets);
+  // Storage is only used by attachments/cover images; a stub keeps these tests off S3.
+  const storage = {
+    getPublicUploadUrl: jest
+      .fn()
+      .mockResolvedValue('https://s3.example/presigned-put'),
+    getPublicFileUrl: jest
+      .fn()
+      .mockImplementation((key: string) =>
+        Promise.resolve(`https://cdn.example/${key}`),
+      ),
+    deletePublicObject: jest.fn().mockResolvedValue(undefined),
+  } as unknown as StorageService;
+  const assets = new AssetsService(prisma, storage, ctx);
+  const services = new ServicesService(prisma, workflows, ctx, assets, storage);
   const logger = new AppLogger(ctx);
   const eventBus = new DomainEventBus(
     new EventEmitter2({ wildcard: true, delimiter: '.' }),
@@ -352,6 +367,95 @@ describe('Service orders workflow (integration)', () => {
             to: 'fulano@example.com',
           }),
         );
+      });
+    });
+  });
+
+  describe('service cover image', () => {
+    it('uploads, exposes the CDN url and replaces the previous file', async () => {
+      await run(async () => {
+        const service = await services.create({
+          code: `svc-${randomUUID().slice(0, 8)}`,
+          name: 'Com capa',
+          allowsCitizenRequest: true,
+        });
+
+        const { uploadUrl, storageKey } = await services.requestImageUploadUrl(
+          service.id,
+          {
+            filename: 'caçamba foto.jpg',
+            contentType: 'image/jpeg',
+          },
+        );
+
+        expect(uploadUrl).toBe('https://s3.example/presigned-put');
+        // Tenant-scoped path, with the filename sanitised.
+        expect(storageKey).toMatch(
+          new RegExp(`^tenants/${tenantId}/services/${service.id}/`),
+        );
+        expect(storageKey).not.toContain(' ');
+
+        await services.confirmImage(service.id, {
+          storageKey,
+          contentType: 'image/jpeg',
+        });
+
+        // The citizen portal gets a plain CDN url — no pre-signed link.
+        const catalog = await services.listCitizenServices();
+        const listed = catalog.find((s) => s.id === service.id)!;
+        expect(listed.imageUrl).toBe(`https://cdn.example/${storageKey}`);
+        expect(listed).not.toHaveProperty('imageKey');
+
+        // Replacing the cover drops the old object.
+        const second = await services.requestImageUploadUrl(service.id, {
+          filename: 'nova.png',
+          contentType: 'image/png',
+        });
+        await services.confirmImage(service.id, {
+          storageKey: second.storageKey,
+          contentType: 'image/png',
+        });
+
+        expect(storage.deletePublicObject).toHaveBeenCalledWith(storageKey);
+        expect((await services.findOne(service.id)).imageUrl).toBe(
+          `https://cdn.example/${second.storageKey}`,
+        );
+      });
+    });
+
+    it('rejects a non-image cover and removes the image on request', async () => {
+      await run(async () => {
+        const service = await services.create({
+          code: `svc-${randomUUID().slice(0, 8)}`,
+          name: 'Capa inválida',
+        });
+
+        await expect(
+          services.requestImageUploadUrl(service.id, {
+            filename: 'contrato.pdf',
+            contentType: 'application/pdf',
+          }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+
+        // Nothing to remove yet.
+        await expect(services.removeImage(service.id)).rejects.toBeInstanceOf(
+          NotFoundException,
+        );
+
+        const { storageKey } = await services.requestImageUploadUrl(
+          service.id,
+          { filename: 'capa.webp', contentType: 'image/webp' },
+        );
+        await services.confirmImage(service.id, {
+          storageKey,
+          contentType: 'image/webp',
+        });
+
+        await services.removeImage(service.id);
+
+        const after = await services.findOne(service.id);
+        expect(after.imageKey).toBeNull();
+        expect(after.imageUrl).toBeUndefined();
       });
     });
   });

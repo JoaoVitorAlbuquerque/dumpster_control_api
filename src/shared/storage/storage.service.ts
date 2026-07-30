@@ -1,4 +1,5 @@
 import {
+  DeleteObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -18,7 +19,9 @@ export class StorageService {
   private readonly client: S3Client | null;
 
   constructor() {
-    if (!env.isStorageConfigured) {
+    // The two buckets are configured independently, so the client is built when
+    // either one is present.
+    if (!env.isStorageConfigured && !env.isPublicStorageConfigured) {
       this.client = null;
       return;
     }
@@ -89,6 +92,71 @@ export class StorageService {
     return getSignedUrl(client, command, {
       expiresIn: env.s3PresignExpiresSeconds,
     });
+  }
+
+  // ---- Public assets (CDN-backed) ----
+  //
+  // A separate bucket holds non-confidential files (service cover images). It is
+  // just as private as the main one — only CloudFront can read it, through OAC —
+  // but the objects are served by the CDN, so reads need no pre-signed URL and
+  // cost no S3 egress.
+
+  get isPublicStorageConfigured(): boolean {
+    return this.client !== null && env.isPublicStorageConfigured;
+  }
+
+  /** Pre-signed PUT for uploading a public asset straight from the browser. */
+  async getPublicUploadUrl(key: string, contentType: string): Promise<string> {
+    const client = this.ensureConfigured();
+
+    const command = new PutObjectCommand({
+      Bucket: this.ensurePublicBucket(),
+      Key: key,
+      ContentType: contentType,
+    });
+
+    return getSignedUrl(client, command, {
+      expiresIn: env.s3PresignExpiresSeconds,
+    });
+  }
+
+  /**
+   * Stable, cacheable URL for a public asset. Falls back to a pre-signed GET when
+   * no CDN is configured (local development), so the flow works either way.
+   */
+  async getPublicFileUrl(key: string): Promise<string> {
+    if (env.isCdnConfigured) {
+      return `https://${env.cdnDomainName}/${key}`;
+    }
+
+    const client = this.ensureConfigured();
+
+    return getSignedUrl(
+      client,
+      new GetObjectCommand({ Bucket: this.ensurePublicBucket(), Key: key }),
+      { expiresIn: env.s3PresignExpiresSeconds },
+    );
+  }
+
+  async deletePublicObject(key: string): Promise<void> {
+    const client = this.ensureConfigured();
+
+    await client.send(
+      new DeleteObjectCommand({
+        Bucket: this.ensurePublicBucket(),
+        Key: key,
+      }),
+    );
+  }
+
+  private ensurePublicBucket(): string {
+    if (!env.s3PublicBucket) {
+      throw new InternalServerErrorException(
+        'Public asset storage is not configured. Set S3_PUBLIC_BUCKET (and CDN_DOMAIN_NAME).',
+      );
+    }
+
+    return env.s3PublicBucket;
   }
 
   private ensureConfigured(): S3Client {

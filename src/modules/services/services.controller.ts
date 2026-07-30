@@ -12,7 +12,12 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 
 import { Roles } from 'src/shared/decorators/Roles';
-import { CreateServiceDto, UpdateServiceDto } from './dto/service.dto';
+import {
+  ConfirmServiceImageDto,
+  CreateServiceDto,
+  ServiceImageUploadUrlDto,
+  UpdateServiceDto,
+} from './dto/service.dto';
 import { ServicesService } from './services.service';
 
 @ApiTags('Services')
@@ -45,6 +50,36 @@ export class ServicesController {
   @Get(':id')
   findOne(@Param('id', ParseUUIDPipe) id: string) {
     return this.services.findOne(id);
+  }
+
+  @ApiOperation({
+    summary:
+      'URL pre-signed (PUT) para enviar a imagem de capa direto ao S3. Depois confirme com POST /services/:id/image.',
+  })
+  @Post(':id/image/upload-url')
+  requestImageUploadUrl(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ServiceImageUploadUrlDto,
+  ) {
+    return this.services.requestImageUploadUrl(id, dto);
+  }
+
+  @ApiOperation({
+    summary:
+      'Confirma o upload e define a capa do serviço (substitui a anterior).',
+  })
+  @Post(':id/image')
+  confirmImage(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ConfirmServiceImageDto,
+  ) {
+    return this.services.confirmImage(id, dto);
+  }
+
+  @ApiOperation({ summary: 'Remove a imagem de capa do serviço.' })
+  @Delete(':id/image')
+  removeImage(@Param('id', ParseUUIDPipe) id: string) {
+    return this.services.removeImage(id);
   }
 
   @Patch(':id')

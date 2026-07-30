@@ -1,4 +1,7 @@
+import { randomUUID } from 'node:crypto';
+
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -6,8 +9,14 @@ import {
 
 import { AssetsService } from 'src/modules/assets/assets.service';
 import { PrismaService } from 'src/shared/database/prisma.service';
+import { StorageService } from 'src/shared/storage/storage.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
-import { CreateServiceDto, UpdateServiceDto } from './dto/service.dto';
+import {
+  ConfirmServiceImageDto,
+  CreateServiceDto,
+  ServiceImageUploadUrlDto,
+  UpdateServiceDto,
+} from './dto/service.dto';
 import { requiresActivity } from './requires-activity';
 import { WorkflowsService } from './workflows.service';
 
@@ -18,6 +27,7 @@ export class ServicesService {
     private readonly workflows: WorkflowsService,
     private readonly tenantContext: TenantContextService,
     private readonly assets: AssetsService,
+    private readonly storage: StorageService,
   ) {}
 
   async create(dto: CreateServiceDto) {
@@ -62,10 +72,13 @@ export class ServicesService {
       orderBy: { name: 'asc' },
     });
 
-    return services.map((s) => ({
-      ...s,
-      requiresActivity: requiresActivity(s.assetCategory?.kind),
-    }));
+    return Promise.all(
+      services.map(async (s) => ({
+        ...s,
+        requiresActivity: requiresActivity(s.assetCategory?.kind),
+        imageUrl: await this.imageUrl(s.imageKey),
+      })),
+    );
   }
 
   async findOne(id: string) {
@@ -84,6 +97,7 @@ export class ServicesService {
     return {
       ...service,
       requiresActivity: requiresActivity(service.assetCategory?.kind),
+      imageUrl: await this.imageUrl(service.imageKey),
     };
   }
 
@@ -145,16 +159,104 @@ export class ServicesService {
         name: true,
         description: true,
         group: true,
+        imageKey: true,
         assetCategory: { select: { kind: true } },
       },
       orderBy: { name: 'asc' },
     });
 
-    // The citizen form needs to know whether to render the activity select.
-    return services.map(({ assetCategory, ...s }) => ({
-      ...s,
-      requiresActivity: requiresActivity(assetCategory?.kind),
-    }));
+    // The citizen form needs the cover image and whether to render the activity
+    // select; the storage key itself is an implementation detail.
+    return Promise.all(
+      services.map(async ({ assetCategory, imageKey, ...s }) => ({
+        ...s,
+        requiresActivity: requiresActivity(assetCategory?.kind),
+        imageUrl: await this.imageUrl(imageKey),
+      })),
+    );
+  }
+
+  // ---- Cover image ----
+
+  /**
+   * Pre-signed PUT so the browser uploads the cover straight to S3. Mirrors the
+   * asset-attachment flow: the file never passes through the API.
+   */
+  async requestImageUploadUrl(id: string, dto: ServiceImageUploadUrlDto) {
+    await this.findOne(id);
+
+    if (!dto.contentType.startsWith('image/')) {
+      throw new BadRequestException('The cover must be an image.');
+    }
+
+    const tenantId = this.tenantContext.tenantId;
+    const safeName = dto.filename.replace(/[^\w.\-]/g, '_');
+    const storageKey = `tenants/${tenantId}/services/${id}/${randomUUID()}-${safeName}`;
+
+    const uploadUrl = await this.storage.getPublicUploadUrl(
+      storageKey,
+      dto.contentType,
+    );
+
+    return { uploadUrl, storageKey };
+  }
+
+  /** Records the uploaded cover, discarding the previous one. */
+  async confirmImage(id: string, dto: ConfirmServiceImageDto) {
+    const service = await this.findOne(id);
+
+    const updated = await this.prisma.client.service.update({
+      where: { id },
+      data: {
+        imageKey: dto.storageKey,
+        imageContentType: dto.contentType,
+      },
+    });
+
+    await this.removeStoredImage(service.imageKey, dto.storageKey);
+
+    return {
+      ...updated,
+      imageUrl: await this.storage.getPublicFileUrl(dto.storageKey),
+    };
+  }
+
+  async removeImage(id: string) {
+    const service = await this.findOne(id);
+
+    if (!service.imageKey) {
+      throw new NotFoundException('This service has no cover image.');
+    }
+
+    await this.prisma.client.service.update({
+      where: { id },
+      data: { imageKey: null, imageContentType: null },
+    });
+
+    await this.removeStoredImage(service.imageKey);
+
+    return { ok: true };
+  }
+
+  /**
+   * Deletes the previous object so replaced covers do not pile up. Best-effort: the
+   * database is the source of truth, an orphan object must not fail the request.
+   */
+  private async removeStoredImage(key?: string | null, replacedBy?: string) {
+    if (!key || key === replacedBy) {
+      return;
+    }
+
+    try {
+      await this.storage.deletePublicObject(key);
+    } catch {
+      // Ignored on purpose.
+    }
+  }
+
+  /** Public, cacheable CDN URL for the cover (undefined when there is none). */
+  private imageUrl(key?: string | null): Promise<string> | undefined {
+    return key ? this.storage.getPublicFileUrl(key) : undefined;
   }
 
   /** Guards against pointing a service at a category from another tenant. */

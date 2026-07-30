@@ -294,6 +294,29 @@ CRUD. **Body de criação:**
 - `allowsCitizenRequest`: se `true`, o serviço aparece no portal do cidadão.
 - `PATCH /services/:id` aceita `{ name?, description?, group?, assetCategoryId?, requiresAsset?, allowsCitizenRequest?, isActive? }`.
 
+#### Imagem de capa do serviço (opcional)
+
+Serviços podem ter uma **imagem de capa** exibida no portal do cidadão (ex.: foto de uma
+caçamba ou de um veículo). Fluxo em 3 passos, igual ao de anexos de ativos:
+
+1. **`POST /services/:id/image/upload-url`** com `{ filename, contentType }` →
+   `{ uploadUrl, storageKey }`. Só aceita `image/*` (senão `400`).
+2. **`PUT` do arquivo direto na `uploadUrl`** (sem `Authorization`, com o mesmo
+   `Content-Type`). Não passa pela API.
+3. **`POST /services/:id/image`** com `{ storageKey, contentType }` para confirmar.
+
+Para tirar a capa: **`DELETE /services/:id/image`**. Trocar a capa (repetir os 3 passos)
+já **remove o arquivo anterior** automaticamente.
+
+A leitura é simples: `GET /services`, `GET /services/:id` e `GET /public/services`
+retornam **`imageUrl`** — uma URL **pública, estável e cacheável** servida por CDN
+(CloudFront), **sem pre-signed URL** e sem expiração. Pode usar direto no `<img src>` e
+deixar o browser cachear. Quando o serviço não tem capa, `imageUrl` vem `undefined`.
+
+> O bucket por trás continua **privado**: quem lê é só o CloudFront, via Origin Access
+> Control. Em desenvolvimento sem CDN configurada, a API devolve uma URL pre-signada
+> temporária no mesmo campo — o front não muda.
+
 **`GET /services/:id/available-assets`** (`ADMIN`/`OPERATOR`) — retorna os ativos que
 podem atender o serviço **agora**: já filtrados pela categoria exigida **e** por
 disponibilidade real (livres e não presos a outra OS aberta). Use este endpoint para
@@ -590,7 +613,7 @@ criação nem a transição.
 
 | Método | Rota                                        | Body                                                                                     | Retorno                        |
 | ------ | ------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------ |
-| GET    | `/public/services`                          | —                                                                                        | catálogo de serviços com `allowsCitizenRequest` (`[{ id, name, description, group, requiresActivity }]`) |
+| GET    | `/public/services`                          | —                                                                                        | catálogo de serviços com `allowsCitizenRequest` (`[{ id, name, description, group, requiresActivity, imageUrl }]`) |
 | POST   | `/public/service-orders`                    | `{ serviceId, name, contact?, cpf?, email?, address?, activity?, description? }` (**sem coordenadas**) | `{ protocol, status, address, geocodeStatus }` |
 | GET    | `/public/service-orders/:protocol`          | —                                                                                        | andamento + timeline (abaixo)  |
 | POST   | `/public/service-orders/:protocol/rating`   | `{ rating: 1..5, comment? }`                                                              | `{ ok: true }`                 |
@@ -670,6 +693,7 @@ Não precisam de UI, mas ficam registrados para conhecimento.
 - [ ] Select de ativo na OS via `GET /services/:id/available-assets` + tratamento de `409` (seção 8.3).
 - [ ] Cadastro de serviço com `assetCategoryId` e `requiresAsset`; renomear `category` → `group`.
 - [ ] Editor de workflow (renomear, reordenar, add/remover estados e transições) via `PATCH /workflows/:id`.
+- [ ] Upload da capa do serviço (3 passos) + card do portal usando `imageUrl` direto no `<img>`.
 - [ ] Select de atividade condicional a `requiresActivity` (seção 8.3), nos dois fluxos.
 - [ ] Campo "motivo" obrigatório na tela de cancelamento de OS (seção 8.5).
 - [ ] Telas novas: Tenants, Ativos+Anexos, Categorias, Serviços, Workflows, Ordens de Serviço, Portal do Cidadão.

@@ -470,6 +470,11 @@ model Service {
   /// When true, an asset must be assigned before the order can move into an
   /// IN_PROGRESS state.
   requiresAsset        Boolean   @default(false) @map("requires_asset")
+  /// Cover image shown in the citizen portal. Lives in the dedicated public-assets
+  /// bucket (still private; only CloudFront can read it via OAC) and is served
+  /// through the CDN, so it needs no pre-signed URL.
+  imageKey             String?   @map("image_key")
+  imageContentType     String?   @map("image_content_type")
   isActive             Boolean   @default(true) @map("is_active")
   allowsCitizenRequest Boolean   @default(false) @map("allows_citizen_request")
   config               Json?

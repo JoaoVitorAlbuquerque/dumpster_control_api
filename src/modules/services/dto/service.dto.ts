@@ -60,6 +60,30 @@ export class CreateServiceDto {
   allowsCitizenRequest?: boolean;
 }
 
+export class ServiceImageUploadUrlDto {
+  @ApiProperty({ description: 'Nome original do arquivo.' })
+  @IsString()
+  @IsNotEmpty()
+  filename: string;
+
+  @ApiProperty({ description: 'MIME type da imagem (ex.: image/jpeg).' })
+  @IsString()
+  @IsNotEmpty()
+  contentType: string;
+}
+
+export class ConfirmServiceImageDto {
+  @ApiProperty({ description: 'storageKey retornado por image/upload-url.' })
+  @IsString()
+  @IsNotEmpty()
+  storageKey: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  contentType: string;
+}
+
 export class UpdateServiceDto {
   @ApiPropertyOptional()
   @IsOptional()
