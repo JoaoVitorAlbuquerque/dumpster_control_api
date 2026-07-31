@@ -3,17 +3,22 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role, WorkflowStateCategory } from '@prisma/client';
+import { Response } from 'express';
 
 import { ActiveUserId } from 'src/shared/decorators/ActiveUserId';
 import { Roles } from 'src/shared/decorators/Roles';
+import { buildServiceOrdersAbuseExcel } from 'src/shared/reports/build-service-orders-abuse-excel';
+import { ServiceOrderAbuseQueryDto } from './dto/service-order-abuse.dto';
 import { ServiceOrderAnalyticsQueryDto } from './dto/service-order-analytics.dto';
 import {
   AssignAssetDto,
@@ -21,6 +26,7 @@ import {
   CreateServiceOrderDto,
   TransitionServiceOrderDto,
 } from './dto/service-order.dto';
+import { ServiceOrdersAbuseService } from './service-orders-abuse.service';
 import { ServiceOrdersAnalyticsService } from './service-orders-analytics.service';
 import { ServiceOrdersService } from './service-orders.service';
 
@@ -32,6 +38,7 @@ export class ServiceOrdersController {
   constructor(
     private readonly orders: ServiceOrdersService,
     private readonly analytics: ServiceOrdersAnalyticsService,
+    private readonly abuse: ServiceOrdersAbuseService,
   ) {}
 
   @ApiOperation({ summary: 'Abre uma ordem de serviço.' })
@@ -87,6 +94,41 @@ export class ServiceOrdersController {
   @Get('analytics')
   analyticsSummary(@Query() query: ServiceOrderAnalyticsQueryDto) {
     return this.analytics.getAnalytics(query);
+  }
+
+  @ApiOperation({
+    summary:
+      'Relatório de reincidência/abuso: quem abre OS muito acima do normal, por CPF, endereço, telefone e e-mail.',
+    description:
+      'Sinaliza por volume no período e por rajada (N aberturas dentro de uma janela de horas). Os limites são configuráveis por query string.',
+  })
+  // Declared before ':id' so "abuse" is not parsed as a UUID param.
+  @Get('abuse')
+  abuseReport(@Query() query: ServiceOrderAbuseQueryDto) {
+    return this.abuse.getAbuseReport(query);
+  }
+
+  @ApiOperation({
+    summary: 'Exporta o relatório de abuso em Excel (mesmos filtros).',
+  })
+  @Get('abuse/export')
+  @Header(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  )
+  async exportAbuseReport(
+    @Query() query: ServiceOrderAbuseQueryDto,
+    @Res() res: Response,
+  ) {
+    const report = await this.abuse.getAbuseReport(query);
+    const excel = await buildServiceOrdersAbuseExcel(report);
+    const suffix = report.period.year ?? 'periodo';
+
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename=abuso-ordens-servico-${suffix}.xlsx`,
+    );
+    res.send(excel);
   }
 
   @ApiOperation({ summary: 'Detalha uma OS (estado atual + histórico).' })

@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { AssetsModule } from 'src/modules/assets/assets.module';
 import { QueuesModule } from 'src/queues/queues.module';
 import { PublicServiceOrdersController } from './public-service-orders.controller';
+import { ServiceOrdersAbuseService } from './service-orders-abuse.service';
 import { ServiceOrdersAnalyticsService } from './service-orders-analytics.service';
 import { ServiceOrdersController } from './service-orders.controller';
 import { ServiceOrdersService } from './service-orders.service';
@@ -26,6 +27,7 @@ import { WorkflowsService } from './workflows.service';
     ServicesService,
     ServiceOrdersService,
     ServiceOrdersAnalyticsService,
+    ServiceOrdersAbuseService,
   ],
 })
 export class ServicesModule {}

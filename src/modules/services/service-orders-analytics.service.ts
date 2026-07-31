@@ -7,6 +7,7 @@ import {
   AnalyticsBucket,
   ServiceOrderAnalyticsQueryDto,
 } from './dto/service-order-analytics.dto';
+import { resolveServiceIds } from './service-order-filters';
 
 /** Age buckets for the open backlog, in days. */
 const AGING_BUCKETS = [3, 7, 30] as const;
@@ -49,7 +50,7 @@ export class ServiceOrdersAnalyticsService {
     const stateById = new Map(states.map((s) => [s.id, s]));
     const serviceById = new Map(services.map((s) => [s.id, s]));
 
-    const serviceIds = this.resolveServiceIds(query, services);
+    const serviceIds = resolveServiceIds(query, services);
     const stateIds = query.stateCategory
       ? states
           .filter((s) => s.category === query.stateCategory)
@@ -217,29 +218,6 @@ export class ServiceOrdersAnalyticsService {
   }
 
   // ---- filters ----
-
-  /**
-   * Collapses the service-level filters into a list of ids. `assetCategoryId` is
-   * resolved here (instead of joining in every query) because a tenant has only a
-   * handful of services. `null` means "no restriction".
-   */
-  private resolveServiceIds(
-    query: ServiceOrderAnalyticsQueryDto,
-    services: Array<{ id: string; assetCategoryId: string | null }>,
-  ): string[] | null {
-    if (!query.serviceId && !query.assetCategoryId) {
-      return null;
-    }
-
-    return services
-      .filter(
-        (s) =>
-          (!query.serviceId || s.id === query.serviceId) &&
-          (!query.assetCategoryId ||
-            s.assetCategoryId === query.assetCategoryId),
-      )
-      .map((s) => s.id);
-  }
 
   private buildWhere(
     query: ServiceOrderAnalyticsQueryDto,

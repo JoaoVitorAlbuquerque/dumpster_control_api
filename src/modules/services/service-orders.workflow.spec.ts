@@ -17,6 +17,7 @@ import { DomainEventBus } from 'src/shared/events/event-bus.service';
 import { ExternalEventPublisher } from 'src/shared/events/external-event-publisher';
 import { AppLogger } from 'src/shared/observability/app-logger.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
+import { ServiceOrdersAbuseService } from './service-orders-abuse.service';
 import { ServiceOrdersAnalyticsService } from './service-orders-analytics.service';
 import { ServiceOrdersService } from './service-orders.service';
 import { ServicesService } from './services.service';
@@ -1011,6 +1012,243 @@ describe('Service orders workflow (integration)', () => {
         });
         expect(untilNow.summary.total).toBe(3);
         expect(untilNow.timeSeries).toHaveLength(1);
+      });
+    });
+  });
+
+  describe('abuse report', () => {
+    const abuse = new ServiceOrdersAbuseService(prisma);
+
+    // Scoped to this service so the shared tenant does not leak into the numbers.
+    let serviceId: string;
+    let categoryId: string;
+    let cancelledStateId: string;
+    /** The five orders that share a CPF (typed both formatted and raw). */
+    let repeatOrderIds: string[];
+
+    const SHARED_CONTACT = '(44) 99999-0001';
+    const SHARED_ADDRESS = 'Rua das Flores, 100';
+    const SHARED_EMAIL = 'Abuso@Example.com';
+
+    beforeAll(async () => {
+      await run(async () => {
+        const workflowId = await workflows.ensureDefaultWorkflowId();
+        const workflow = await workflows.findOne(workflowId);
+        cancelledStateId = workflow.states.find(
+          (s) => s.name === 'Cancelado',
+        )!.id;
+
+        const category = await prisma.client.assetCategory.create({
+          data: {
+            tenantId,
+            kind: 'DUMPSTER',
+            name: `cat-${randomUUID().slice(0, 8)}`,
+          },
+        });
+        categoryId = category.id;
+
+        const service = await services.create({
+          code: `svc-${randomUUID().slice(0, 8)}`,
+          name: 'Serviço fiscalizado',
+          assetCategoryId: category.id,
+          allowsCitizenRequest: true,
+        });
+        serviceId = service.id;
+
+        const open = (dto: Record<string, any>, userId?: string) =>
+          orders.create(
+            {
+              serviceId,
+              requesterName: 'Reincidente',
+              activity: 'CONSTRUCTION',
+              ...dto,
+            } as any,
+            userId,
+          );
+
+        // Same person, CPF typed with and without punctuation — must collapse into
+        // a single group.
+        const cpfVariants = [
+          '111.222.333-44',
+          '111.222.333-44',
+          '111.222.333-44',
+          '11122233344',
+          '11122233344',
+        ];
+        repeatOrderIds = [];
+        for (const [index, cpf] of cpfVariants.entries()) {
+          const order = await open({
+            requesterCpf: cpf,
+            requesterContact: SHARED_CONTACT,
+            requesterEmail: SHARED_EMAIL,
+            address: SHARED_ADDRESS,
+            // One order on another activity, to exercise the activity filter.
+            ...(index === 4 ? { activity: 'CLEANING' } : {}),
+          });
+          repeatOrderIds.push(order.id);
+        }
+
+        // Different CPF, same phone: the "same line, many CPFs" pattern.
+        await open({
+          requesterCpf: '555.666.777-88',
+          requesterContact: SHARED_CONTACT,
+          address: 'Rua Isolada, 9',
+        });
+
+        // Control: unique in every dimension and opened internally (STAFF).
+        await open(
+          {
+            requesterCpf: '999.888.777-66',
+            requesterContact: '(44) 98888-0002',
+            requesterEmail: 'unico@example.com',
+            address: 'Rua Tranquila, 1',
+          },
+          randomUUID(),
+        );
+      });
+    });
+
+    it('groups by normalized CPF and flags the burst', async () => {
+      await run(async () => {
+        const report = await abuse.getAbuseReport({ serviceId });
+
+        expect(report.summary.totalOrders).toBe(7);
+
+        // The five orders collapse into one entry despite the CPF formatting.
+        expect(report.rankingCpf).toHaveLength(1);
+        const [cpf] = report.rankingCpf;
+        expect(cpf.key).toBe('11122233344');
+        expect(cpf.total).toBe(5);
+        // 5 orders is under the default volume threshold (6) — the burst catches it.
+        expect(cpf.reasons).toEqual(['BURST']);
+        expect(cpf.maxInWindow).toBe(5);
+        expect(cpf.orders).toHaveLength(5);
+
+        // Only the control order stays out of every ranking.
+        expect(report.summary.flaggedOrders).toBe(6);
+      });
+    });
+
+    it('exposes the cross-signals (same phone, different CPFs)', async () => {
+      await run(async () => {
+        const report = await abuse.getAbuseReport({ serviceId });
+
+        const contact = report.rankingContact.find(
+          (item) => item.key === '44999990001',
+        )!;
+        expect(contact.total).toBe(6);
+        expect(contact.distinct.cpfs).toBe(2);
+        expect(contact.distinct.addresses).toBe(2);
+        // Over the default contact threshold (4) *and* a burst.
+        expect(contact.reasons).toEqual(['VOLUME', 'BURST']);
+
+        const address = report.rankingAddress.find((item) =>
+          item.key.startsWith('rua das flores'),
+        )!;
+        expect(address.total).toBe(5);
+        expect(address.distinct.cpfs).toBe(1);
+
+        // E-mail is matched case-insensitively.
+        const email = report.rankingEmail.find(
+          (item) => item.key === 'abuso@example.com',
+        )!;
+        expect(email.total).toBe(5);
+        expect(email.label).toBe(SHARED_EMAIL);
+      });
+    });
+
+    it('honours the configurable thresholds', async () => {
+      await run(async () => {
+        // Burst effectively disabled: only the volume rule remains.
+        const volumeOnly = await abuse.getAbuseReport({
+          serviceId,
+          burstThreshold: 100,
+          cpfThreshold: 4,
+        });
+        expect(volumeOnly.rankingCpf[0].reasons).toEqual(['VOLUME']);
+
+        // Raising the CPF threshold above the group size clears the ranking.
+        const quiet = await abuse.getAbuseReport({
+          serviceId,
+          burstThreshold: 100,
+          cpfThreshold: 10,
+        });
+        expect(quiet.rankingCpf).toEqual([]);
+
+        // A narrower burst window breaks the group apart.
+        const narrow = await abuse.getAbuseReport({
+          serviceId,
+          cpfThreshold: 100,
+          burstThreshold: 6,
+        });
+        expect(narrow.rankingCpf).toEqual([]);
+      });
+    });
+
+    it('counts cancellations and can leave them out', async () => {
+      await run(async () => {
+        for (const id of repeatOrderIds.slice(0, 2)) {
+          await orders.transition(id, {
+            toStateId: cancelledStateId,
+            note: 'Pedido duplicado.',
+          });
+        }
+
+        const withCancelled = await abuse.getAbuseReport({ serviceId });
+        expect(withCancelled.rankingCpf[0]).toMatchObject({
+          total: 5,
+          cancelled: 2,
+          cancellationRate: 40,
+        });
+
+        const without = await abuse.getAbuseReport({
+          serviceId,
+          includeCancelled: false,
+        });
+        expect(without.summary.totalOrders).toBe(5);
+        expect(without.rankingCpf[0]).toMatchObject({
+          total: 3,
+          cancelled: 0,
+        });
+      });
+    });
+
+    it('applies the period, origin, activity and asset-category filters', async () => {
+      await run(async () => {
+        const otherYear = await abuse.getAbuseReport({ serviceId, year: 2000 });
+        expect(otherYear.summary.totalOrders).toBe(0);
+        expect(otherYear.rankingCpf).toEqual([]);
+        expect(otherYear.period.year).toBe(2000);
+
+        const citizen = await abuse.getAbuseReport({
+          serviceId,
+          origin: 'CITIZEN',
+        });
+        expect(citizen.summary.totalOrders).toBe(6);
+
+        const staff = await abuse.getAbuseReport({
+          serviceId,
+          origin: 'STAFF',
+        });
+        expect(staff.summary.totalOrders).toBe(1);
+        expect(staff.rankingCpf).toEqual([]);
+
+        const construction = await abuse.getAbuseReport({
+          serviceId,
+          activity: 'CONSTRUCTION',
+        });
+        expect(construction.summary.totalOrders).toBe(6);
+
+        // The asset category reaches the same orders through the service.
+        const byCategory = await abuse.getAbuseReport({
+          assetCategoryId: categoryId,
+        });
+        expect(byCategory.summary.totalOrders).toBe(7);
+
+        const unknownCategory = await abuse.getAbuseReport({
+          assetCategoryId: randomUUID(),
+        });
+        expect(unknownCategory.summary.totalOrders).toBe(0);
       });
     });
   });

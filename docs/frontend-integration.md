@@ -691,6 +691,103 @@ drill-down permanece coerente entre os cards, os gráficos e o backlog:
 - **`geo`** → qualidade dos dados do mapa. `pending`/`failed` explicam por que uma OS não
   aparece como pino; `outsideCity` sinaliza endereço fora do município.
 
+### 8.7 Relatório de abuso/reincidência — `GET /service-orders/abuse`
+
+Equivalente ao `/requests/abuse`, porém para OS e com mais dimensões. Aponta quem abre
+ordens muito acima do normal — por **CPF**, **endereço**, **telefone** e **e-mail**.
+
+| Rota | Retorno |
+| --- | --- |
+| `GET /service-orders/abuse` | JSON (abaixo) |
+| `GET /service-orders/abuse/export` | `.xlsx` — mesmos filtros, 4 abas de ranking + "Ordens sinalizadas" |
+
+**Filtros (query string).** `year` é o filtro que já existe em `/requests/abuse`; o resto
+é novo:
+
+| Param | Default | Observação |
+| --- | --- | --- |
+| `year` | ano corrente | ignorado se `startDate`/`endDate` forem enviados |
+| `startDate` / `endDate` | — | período livre; `endDate` é **exclusivo** |
+| `serviceId` | — | analisa um serviço |
+| `assetCategoryId` | — | analisa os serviços de uma categoria de ativo (caçamba é onde o abuso acontece) |
+| `activity` | — | `CLEANING\|TREE\|CONSTRUCTION\|GROUND` |
+| `origin` | — | `CITIZEN` (portal) × `STAFF` (interna) |
+| `includeCancelled` | `true` | ⚠️ diferente do `/requests/abuse`, que sempre descarta canceladas |
+| `cpfThreshold` | `6` | sinaliza acima deste total no período |
+| `addressThreshold` | `4` | |
+| `contactThreshold` | `4` | |
+| `emailThreshold` | `4` | |
+| `burstThreshold` | `3` | rajada: N aberturas **ou mais** dentro da janela |
+| `burstWindowHours` | `24` | janela da rajada |
+
+Os limites são query params porque o que é "muito" muda com o tamanho do município e com
+o tamanho do período: um relatório anual e um mensal não podem usar o mesmo corte.
+Exponha-os como controles na tela (um "nível de sensibilidade" já resolve).
+
+**Resposta:**
+
+```json
+{
+  "period": { "startDate": "2026-01-01T00:00:00.000Z", "endDate": "2027-01-01T00:00:00.000Z", "year": 2026 },
+  "thresholds": { "cpf": 6, "address": 4, "contact": 4, "email": 4, "burst": 3, "burstWindowHours": 24 },
+  "summary": {
+    "totalOrders": 1840,
+    "flaggedOrders": 63,
+    "flagged": { "cpf": 4, "address": 7, "contact": 3, "email": 2 }
+  },
+  "rankingCpf":     [ /* AbuseRankingItem */ ],
+  "rankingAddress": [ /* AbuseRankingItem */ ],
+  "rankingContact": [ /* AbuseRankingItem */ ],
+  "rankingEmail":   [ /* AbuseRankingItem */ ]
+}
+```
+
+Os quatro rankings têm **exatamente a mesma forma** (`AbuseRankingItem`), então uma única
+tabela/componente serve para as 4 abas:
+
+```json
+{
+  "key": "11122233344",
+  "label": "111.222.333-44",
+  "total": 9,
+  "cancelled": 4,
+  "cancellationRate": 44.4,
+  "distinct": { "cpfs": 1, "addresses": 5, "contacts": 2, "emails": 1, "services": 2 },
+  "maxInWindow": 3,
+  "firstAt": "2026-02-11T13:02:00.000Z",
+  "lastAt": "2026-06-30T09:41:00.000Z",
+  "reasons": ["VOLUME", "BURST"],
+  "orders": [ { "id": "…", "protocol": "OS7K2P1Q", "createdAt": "…", "requesterName": "…",
+               "requesterCpf": "…", "requesterContact": "…", "requesterEmail": "…",
+               "address": "…", "service": "…", "status": "Triagem", "statusCategory": "OPEN",
+               "activity": "CONSTRUCTION", "insideCity": true, "origin": "CITIZEN" } ]
+}
+```
+
+**Como ler:**
+
+- **`key` × `label`** — `key` é o valor **normalizado** (CPF e telefone viram só dígitos;
+  endereço e e-mail viram minúsculas sem espaço duplicado). É o que agrupa: `111.222.333-44`
+  e `11122233344` são a mesma pessoa. `label` é como o solicitante digitou — use-o na tela.
+- **`reasons`** — badge de por que entrou na lista:
+  - `VOLUME` → passou do limite do período;
+  - `BURST` → abriu `burstThreshold` OS ou mais dentro de `burstWindowHours`, mesmo sem
+    atingir o total. É o que pega o caso "5 pedidos no mesmo dia" que o relatório anual
+    de `/requests` deixa passar.
+- **`distinct`** — o sinal cruzado, e o mais útil na prática. Em `rankingContact`, um
+  `distinct.cpfs > 1` é **o mesmo telefone sob CPFs diferentes**. Em `rankingCpf`, um
+  `distinct.addresses` alto é o mesmo CPF pedindo caçamba para meia cidade.
+  Cada aba mostra as colunas do lado oposto da sua chave (a coluna da própria dimensão é
+  sempre `1` — não a exiba).
+- **`cancellationRate`** — abrir e abandonar é padrão de abuso. Por isso `includeCancelled`
+  vem `true` por padrão aqui; passe `false` para reproduzir o comportamento do
+  `/requests/abuse`.
+- **`orders`** — o detalhamento já vem junto, para a linha expandir sem nova chamada.
+  `summary.flaggedOrders` é a união **sem repetição** (a mesma OS pode ser sinalizada em
+  mais de uma dimensão).
+- **`origin`** em cada OS distingue portal × interna, útil para não acusar o próprio
+  atendimento de "abuso" ao lançar pedidos em lote.
+
 ---
 
 ## 9. Portal do Cidadão (NOVO, **público**, exige `x-tenant`) — `/public`
