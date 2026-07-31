@@ -14,12 +14,14 @@ import { Role, WorkflowStateCategory } from '@prisma/client';
 
 import { ActiveUserId } from 'src/shared/decorators/ActiveUserId';
 import { Roles } from 'src/shared/decorators/Roles';
+import { ServiceOrderAnalyticsQueryDto } from './dto/service-order-analytics.dto';
 import {
   AssignAssetDto,
   AssignServiceOrderDto,
   CreateServiceOrderDto,
   TransitionServiceOrderDto,
 } from './dto/service-order.dto';
+import { ServiceOrdersAnalyticsService } from './service-orders-analytics.service';
 import { ServiceOrdersService } from './service-orders.service';
 
 @ApiTags('Service Orders')
@@ -27,7 +29,10 @@ import { ServiceOrdersService } from './service-orders.service';
 @Roles(Role.ADMIN, Role.OPERATOR)
 @Controller('service-orders')
 export class ServiceOrdersController {
-  constructor(private readonly orders: ServiceOrdersService) {}
+  constructor(
+    private readonly orders: ServiceOrdersService,
+    private readonly analytics: ServiceOrdersAnalyticsService,
+  ) {}
 
   @ApiOperation({ summary: 'Abre uma ordem de serviço.' })
   @Post()
@@ -70,6 +75,18 @@ export class ServiceOrdersController {
       );
 
     return this.orders.findForMap(parsed);
+  }
+
+  @ApiOperation({
+    summary:
+      'Indicadores das ordens de serviço para o dashboard (volume, status, SLA, satisfação, backlog).',
+    description:
+      'Todos os filtros valem para o payload inteiro, então um drill-down permanece coerente entre as seções. O período filtra por `createdAt`, exceto a série `completed`, que usa `completedAt`.',
+  })
+  // Declared before ':id' so "analytics" is not parsed as a UUID param.
+  @Get('analytics')
+  analyticsSummary(@Query() query: ServiceOrderAnalyticsQueryDto) {
+    return this.analytics.getAnalytics(query);
   }
 
   @ApiOperation({ summary: 'Detalha uma OS (estado atual + histórico).' })

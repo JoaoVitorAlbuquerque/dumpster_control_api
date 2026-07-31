@@ -607,6 +607,90 @@ campo "motivo" obrigatório.
 O envio é assíncrono (fila `mail`) e **best-effort**: uma falha no e-mail nunca desfaz a
 criação nem a transição.
 
+### 8.6 Analytics para o dashboard — `GET /service-orders/analytics`
+
+Equivalente ao `/requests/analytics`, porém para OS. **Uma única chamada** devolve o
+dashboard inteiro; monte a tela em cima do payload, sem agregar nada no cliente.
+
+⚠️ Declare a rota **antes** de `/service-orders/:id` no seu client se ele fizer
+roteamento por padrão — do lado da API isso já está garantido.
+
+**Filtros (query string, todos opcionais).** Valem para o payload **inteiro**, então o
+drill-down permanece coerente entre os cards, os gráficos e o backlog:
+
+| Param             | Valores                                     | Observação                                                        |
+| ----------------- | ------------------------------------------- | ----------------------------------------------------------------- |
+| `startDate`       | ISO                                         | `createdAt >= startDate`                                          |
+| `endDate`         | ISO                                         | `createdAt < endDate` (**exclusivo**)                             |
+| `bucket`          | `day` \| `week` \| `month` (default `day`)  | granularidade da série temporal                                   |
+| `serviceId`       | uuid                                        | um serviço                                                        |
+| `assetCategoryId` | uuid                                        | todos os serviços daquela categoria de ativo (ex.: só caçambas)   |
+| `assignedToId`    | uuid                                        | operador responsável                                              |
+| `assetId`         | uuid                                        | ativo que atendeu a OS                                            |
+| `activity`        | `CLEANING\|TREE\|CONSTRUCTION\|GROUND`      | só faz sentido em serviços de caçamba                             |
+| `priority`        | `LOW\|HIGH`                                 |                                                                   |
+| `stateCategory`   | `OPEN\|IN_PROGRESS\|DONE\|CANCELLED`        | filtre pela **categoria**, nunca pelo nome do status              |
+| `origin`          | `CITIZEN` \| `STAFF`                        | aberta no portal (sem conta) × aberta internamente                |
+
+**Resposta:**
+
+```json
+{
+  "filters": { "...": "eco dos filtros aplicados, para você exibir os chips ativos" },
+  "summary": {
+    "total": 128, "open": 31, "inProgress": 12, "done": 74, "cancelled": 11,
+    "completionRate": 57.8, "cancellationRate": 8.6,
+    "unassigned": 9, "withoutAsset": 22
+  },
+  "byStatus": [{ "stateId": "…", "state": "Triagem", "category": "OPEN", "order": 1, "count": 18 }],
+  "byService": [{ "serviceId": "…", "service": "Coleta de entulho", "count": 64 }],
+  "byAssetCategory": [{ "assetCategoryId": "…", "assetCategory": "Caçamba 5m³", "count": 64 }],
+  "byPriority": [{ "priority": "HIGH", "count": 20 }],
+  "byActivity": [{ "activity": "CONSTRUCTION", "count": 30 }, { "activity": null, "count": 64 }],
+  "byAssignee": [{ "assignedToId": "…", "name": "João", "count": 27 }],
+  "timeSeries": [{ "date": "2026-07-01", "created": 9, "completed": 6 }],
+  "sla": {
+    "avgToCompleteHours": 41.2, "medianToCompleteHours": 28.5,
+    "p90ToCompleteHours": 96.0, "avgFirstResponseHours": 3.7
+  },
+  "satisfaction": {
+    "average": 4.35, "count": 40, "responseRate": 54.1,
+    "distribution": [{ "rating": 3, "count": 5 }, { "rating": 5, "count": 22 }]
+  },
+  "aging": {
+    "openTotal": 43, "upTo3Days": 20, "from3To7Days": 12,
+    "from7To30Days": 9, "over30Days": 2, "oldestOpenDays": 47.3
+  },
+  "geo": { "geocoded": 120, "pending": 3, "failed": 2, "withoutAddress": 3, "insideCity": 118, "outsideCity": 2 }
+}
+```
+
+**Como ler cada bloco (sugestão de tela):**
+
+- **`summary`** → linha de KPIs. `completionRate`/`cancellationRate` já vêm em % com 1
+  casa; `total: 0` faz as taxas virarem `null` (mostre "—", não "0%").
+- **`byStatus`** → funil/barras. Já vem **ordenado pela ordem do workflow**, não por
+  volume. Use `category` para a cor do badge (o nome do estado é configurável por tenant).
+- **`byService` / `byAssetCategory`** → ranking, ordenados por volume desc.
+  `byAssetCategory` agrupa os serviços pela categoria de ativo; serviços sem categoria
+  caem em `{ assetCategoryId: null, assetCategory: null }`.
+- **`byActivity`** → o bucket `activity: null` são as OS de serviços que **não** são de
+  caçamba. Mantido para os totais fecharem; esconda-o se o gráfico for só de caçambas
+  (ou filtre por `assetCategoryId`).
+- **`byAssignee`** → carga por operador. `assignedToId: null` = não atribuídas.
+- **`timeSeries`** → duas linhas: `created` (bucket por `createdAt`) e `completed`
+  (bucket por `completedAt`). São **perguntas diferentes** — entrada × vazão —, não o
+  mesmo conjunto de OS. Buckets sem movimento não aparecem: preencha as lacunas no front
+  se o gráfico exigir série contínua.
+- **`sla`** → horas. Use a **mediana** como número principal e a média só como apoio:
+  meia dúzia de OS esquecidas distorce a média. `null` quando nada foi concluído no
+  recorte. `avgFirstResponseHours` = da abertura até a **primeira transição** de status.
+- **`satisfaction`** → `responseRate` é a fatia das OS concluídas que voltaram com nota.
+- **`aging`** → backlog **ainda aberto** (categorias `OPEN` + `IN_PROGRESS`) dentro do
+  recorte. É o bloco de "envelhecimento": destaque `over30Days` em vermelho.
+- **`geo`** → qualidade dos dados do mapa. `pending`/`failed` explicam por que uma OS não
+  aparece como pino; `outsideCity` sinaliza endereço fora do município.
+
 ---
 
 ## 9. Portal do Cidadão (NOVO, **público**, exige `x-tenant`) — `/public`

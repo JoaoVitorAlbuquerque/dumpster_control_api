@@ -7,7 +7,10 @@ describe('StorageService (unconfigured)', () => {
   let service: StorageService;
 
   beforeAll(() => {
+    // Both buckets are configured independently and either one builds the client,
+    // so "unconfigured" means neither is set.
     jest.spyOn(env, 'isStorageConfigured', 'get').mockReturnValue(false);
+    jest.spyOn(env, 'isPublicStorageConfigured', 'get').mockReturnValue(false);
     service = new StorageService();
   });
 

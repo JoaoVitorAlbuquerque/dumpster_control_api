@@ -17,6 +17,7 @@ import { DomainEventBus } from 'src/shared/events/event-bus.service';
 import { ExternalEventPublisher } from 'src/shared/events/external-event-publisher';
 import { AppLogger } from 'src/shared/observability/app-logger.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
+import { ServiceOrdersAnalyticsService } from './service-orders-analytics.service';
 import { ServiceOrdersService } from './service-orders.service';
 import { ServicesService } from './services.service';
 import { WorkflowsService } from './workflows.service';
@@ -794,6 +795,222 @@ describe('Service orders workflow (integration)', () => {
 
         const eligible = await services.listAvailableAssets(service.id);
         expect(eligible.map((a) => a.id)).toContain(asset.id);
+      });
+    });
+  });
+
+  describe('analytics', () => {
+    const analytics = new ServiceOrdersAnalyticsService(prisma, ctx);
+
+    // Every assertion filters by this service, so the numbers stay deterministic
+    // even though the whole file shares one tenant.
+    let serviceId: string;
+    let categoryId: string;
+    /** Fake account id: `requesterAccountId` has no FK, it only marks the origin. */
+    const staffAccountId = randomUUID();
+
+    beforeAll(async () => {
+      await run(async () => {
+        const workflowId = await workflows.ensureDefaultWorkflowId();
+        const workflow = await workflows.findOne(workflowId);
+        const byName = (n: string) =>
+          workflow.states.find((s) => s.name === n)!.id;
+
+        const category = await prisma.client.assetCategory.create({
+          data: {
+            tenantId,
+            kind: 'DUMPSTER',
+            name: `cat-${randomUUID().slice(0, 8)}`,
+          },
+        });
+        categoryId = category.id;
+
+        const service = await services.create({
+          code: `svc-${randomUUID().slice(0, 8)}`,
+          name: 'Serviço analisado',
+          assetCategoryId: category.id,
+          allowsCitizenRequest: true,
+        });
+        serviceId = service.id;
+
+        // 1) opened by the staff and carried all the way to DONE.
+        const done = await orders.create(
+          {
+            serviceId,
+            requesterName: 'Concluída',
+            activity: 'CLEANING',
+            priority: 'HIGH',
+          },
+          staffAccountId,
+        );
+        for (const state of [
+          'Triagem',
+          'Aprovação',
+          'Agendamento',
+          'Execução',
+          'Finalização',
+        ]) {
+          await orders.transition(done.id, { toStateId: byName(state) });
+        }
+        await orders.rate((await orders.findOne(done.id)).protocol, {
+          rating: 4,
+        });
+
+        // 2) cancelled.
+        const cancelled = await orders.create({
+          serviceId,
+          requesterName: 'Cancelada',
+          activity: 'TREE',
+        });
+        await orders.transition(cancelled.id, {
+          toStateId: byName('Cancelado'),
+          note: 'Fora do município.',
+        });
+
+        // 3) still open, opened by a citizen.
+        await orders.createPublic({
+          serviceId,
+          name: 'Aberta',
+          activity: 'CONSTRUCTION',
+        });
+      });
+    });
+
+    it('summarises volume, status and the asset taxonomy', async () => {
+      await run(async () => {
+        const result = await analytics.getAnalytics({ serviceId });
+
+        expect(result.summary).toMatchObject({
+          total: 3,
+          done: 1,
+          cancelled: 1,
+          open: 1,
+          inProgress: 0,
+          completionRate: 33.3,
+          cancellationRate: 33.3,
+          unassigned: 3,
+          withoutAsset: 3,
+        });
+
+        expect(result.byService).toEqual([
+          { serviceId, service: 'Serviço analisado', count: 3 },
+        ]);
+        expect(result.byAssetCategory).toEqual([
+          expect.objectContaining({ assetCategoryId: categoryId, count: 3 }),
+        ]);
+        expect(result.byActivity.map((a) => a.activity).sort()).toEqual([
+          'CLEANING',
+          'CONSTRUCTION',
+          'TREE',
+        ]);
+        // States come back in workflow order, not by count.
+        expect(result.byStatus.map((s) => s.category)).toEqual([
+          'OPEN',
+          'DONE',
+          'CANCELLED',
+        ]);
+      });
+    });
+
+    it('reports the time series, SLA, satisfaction and the open backlog', async () => {
+      await run(async () => {
+        const result = await analytics.getAnalytics({ serviceId });
+
+        // Bucket labels depend on the database timezone, so assert the totals.
+        const sum = (key: 'created' | 'completed') =>
+          result.timeSeries.reduce((acc, point) => acc + point[key], 0);
+        expect(sum('created')).toBe(3);
+        expect(sum('completed')).toBe(1);
+
+        // Everything happened within the test run: hours are ~0 but present.
+        expect(result.sla.avgToCompleteHours).toBeGreaterThanOrEqual(0);
+        expect(result.sla.p90ToCompleteHours).toBeGreaterThanOrEqual(0);
+        expect(result.sla.avgFirstResponseHours).toBeGreaterThanOrEqual(0);
+
+        expect(result.satisfaction).toMatchObject({
+          average: 4,
+          count: 1,
+          responseRate: 100,
+        });
+
+        // Only the order that is neither DONE nor CANCELLED counts as backlog.
+        expect(result.aging).toMatchObject({ openTotal: 1, upTo3Days: 1 });
+        expect(result.aging.over30Days).toBe(0);
+      });
+    });
+
+    it('narrows by origin, activity, priority and state category', async () => {
+      await run(async () => {
+        const citizen = await analytics.getAnalytics({
+          serviceId,
+          origin: 'CITIZEN',
+        });
+        expect(citizen.summary.total).toBe(2);
+
+        const staff = await analytics.getAnalytics({
+          serviceId,
+          origin: 'STAFF',
+        });
+        expect(staff.summary.total).toBe(1);
+        expect(staff.summary.done).toBe(1);
+
+        const tree = await analytics.getAnalytics({
+          serviceId,
+          activity: 'TREE',
+        });
+        expect(tree.summary).toMatchObject({ total: 1, cancelled: 1 });
+
+        const high = await analytics.getAnalytics({
+          serviceId,
+          priority: 'HIGH',
+        });
+        expect(high.summary.total).toBe(1);
+
+        const open = await analytics.getAnalytics({
+          serviceId,
+          stateCategory: 'OPEN',
+        });
+        expect(open.summary).toMatchObject({ total: 1, open: 1, done: 0 });
+        // The backlog is already restricted to open states, so it does not change.
+        expect(open.aging.openTotal).toBe(1);
+      });
+    });
+
+    it('scopes by asset category and returns zeros when nothing matches', async () => {
+      await run(async () => {
+        const byCategory = await analytics.getAnalytics({
+          assetCategoryId: categoryId,
+        });
+        expect(byCategory.summary.total).toBe(3);
+
+        // A category with no service behind it must not fall back to "no filter".
+        const empty = await analytics.getAnalytics({
+          assetCategoryId: randomUUID(),
+        });
+        expect(empty.summary.total).toBe(0);
+        expect(empty.timeSeries).toEqual([]);
+        expect(empty.aging.openTotal).toBe(0);
+        expect(empty.sla.avgToCompleteHours).toBeNull();
+      });
+    });
+
+    it('honours the date range', async () => {
+      await run(async () => {
+        const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+        const future = await analytics.getAnalytics({
+          serviceId,
+          startDate: tomorrow.toISOString(),
+        });
+        expect(future.summary.total).toBe(0);
+
+        const untilNow = await analytics.getAnalytics({
+          serviceId,
+          endDate: tomorrow.toISOString(),
+          bucket: 'month',
+        });
+        expect(untilNow.summary.total).toBe(3);
+        expect(untilNow.timeSeries).toHaveLength(1);
       });
     });
   });
