@@ -112,9 +112,24 @@ Report generation is request → 202 + row in `Report` → worker builds the fil
 client polls `GET /reports/:id` for a pre-signed `downloadUrl`.
 
 Geocoding follows the same shape: the client posts only a typed `address`; a job resolves
-it via Mapbox and fills `addressFormatted`, coordinates, `geocodeStatus` and `insideCity`
-(the city and its polygon come from `Tenant.config.cityName` / `cityGeoJson`). Both
-`Request` and `ServiceOrder` use this flow.
+it via Mapbox and fills `addressFormatted`, coordinates, `geocodeStatus` and `insideCity`.
+Both `Request` and `ServiceOrder` use this flow.
+
+The city and its polygon come from `Tenant.config`, whose shape is declared in
+`src/modules/tenants/tenant-config.ts` (`cityName`, `state`, `cityGeoJson`,
+`cityBoundary`, `branding`). Two rules around it:
+
+- **Never assign `config` wholesale** — go through `mergeTenantConfig`. A partial write
+  used to wipe the city boundary.
+- **`insideCity` is `boolean | null`.** `null` means the tenant has no boundary
+  configured, so the check was not performed. There used to be a bundled
+  `city.geojson` fallback (Moreira Sales) that silently validated every tenant against
+  one municipality; it is gone. `CityGeoService` caches the parsed polygon per tenant
+  and is `@Global` for that reason — a second instance would serve a stale boundary.
+
+Boundaries are set at onboarding by `CityBoundaryService`: `IbgeService` pulls the
+official mesh (`servicodados.ibge.gov.br`), the polygon is simplified for the hot path
+and the pristine file is archived in the private bucket.
 
 ### Domain notes that are easy to get wrong
 

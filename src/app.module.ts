@@ -19,6 +19,7 @@ import { LoggingInterceptor } from './shared/interceptors/logging.interceptor';
 import { MetricsInterceptor } from './shared/interceptors/metrics.interceptor';
 import { ObservabilityModule } from './shared/observability/observability.module';
 import { EventsModule } from './shared/events/events.module';
+import { GeoModule } from './shared/geo/geo.module';
 import { HealthModule } from './shared/health/health.module';
 import { StorageModule } from './shared/storage/storage.module';
 import { TenantContextMiddleware } from './shared/tenant/tenant-context.middleware';
@@ -29,6 +30,7 @@ import { TenantContextMiddleware } from './shared/tenant/tenant-context.middlewa
     EventsModule,
     HealthModule,
     StorageModule,
+    GeoModule,
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
     AccountsModule,
     DatabaseModule,

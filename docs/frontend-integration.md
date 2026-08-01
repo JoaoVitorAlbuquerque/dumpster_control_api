@@ -154,7 +154,6 @@ A API repete a validação de papel e status ao salvar a associação.
   "slug": "moreira-sales",
   "name": "Prefeitura de Moreira Sales",
   "cnpj": "00.000.000/0001-00",
-  "config": { "cityGeoJson": {} },
   "adminName": "Fulano",
   "adminEmail": "admin@pref.gov.br",
   "adminCpf": "000.000.000-00",
@@ -163,12 +162,103 @@ A API repete a validação de papel e status ao salvar a associação.
 ```
 
 - `slug`: só `[a-z0-9-]`.
-- `config`: opcional — polígono da cidade para o geocode (`cityGeoJson`).
 - Bloco `admin*`: administrador inicial provisionado junto com a prefeitura.
+- **A logo e o limite da cidade não entram aqui** — são dois passos próprios logo após a
+  criação (4.1 e 4.2).
 
-**Telas:** lista de prefeituras (slug, nome, ativo/inativo); formulário de criação com
-bloco "Administrador inicial"; edição; ação desativar. O `slug` é o valor que o front
-daquela prefeitura usará em `x-tenant`.
+`GET /tenants` e `GET /tenants/:id` devolvem, além dos campos do cadastro:
+`logoUrl` (URL de CDN, ou ausente) e `hasCityBoundary` (booleano). **A `logoKey` nunca é
+exposta**, e o polígono também não vem aqui — pode ter dezenas de KB; busque-o em
+`GET /tenants/:id/city-boundary` só quando for desenhar o mapa.
+
+⚠️ **`config` agora é mesclado, não substituído.** Antes, um PATCH parcial apagava o
+limite geográfico junto. Você pode mandar só o que mudou.
+
+### 4.1 Limite geográfico da cidade
+
+É o polígono que decide o `insideCity` de cada endereço geocodificado. Duas origens:
+
+**Caminho recomendado — importar do IBGE (sem arquivo nenhum):**
+
+| Método | Rota | Body / Query | Retorno |
+| --- | --- | --- | --- |
+| GET | `/tenants/ibge/states` | — | `[{ id, sigla, nome }]` |
+| GET | `/tenants/ibge/municipalities?uf=PR` | — | `[{ id, nome, uf }]` |
+| POST | `/tenants/:id/city-boundary/ibge` | `{ "ibgeCode": "4116109" }` | limite gravado |
+
+**Tela:** dois selects encadeados (UF → município) e um botão "Importar limite oficial".
+O `id` do município **é** o `ibgeCode`. A API baixa a malha oficial, valida, simplifica,
+arquiva o original e ainda preenche `cityName` e `state` sozinha.
+
+**Alternativa — subir um `.geojson`** (para limite que não é o municipal: distrito, zona
+de atendimento). Mesmo fluxo de 3 passos dos outros uploads:
+
+1. `POST /tenants/:id/city-boundary/upload-url` com `{ filename }` → `{ uploadUrl, storageKey }`
+2. `PUT` do arquivo **direto no `uploadUrl`** (axios puro, sem `Authorization`)
+3. `POST /tenants/:id/city-boundary` com `{ storageKey }` → valida e grava
+
+| Método | Rota | Efeito |
+| --- | --- | --- |
+| GET | `/tenants/:id/city-boundary` | polígono simplificado + metadados (404 se não houver) |
+| DELETE | `/tenants/:id/city-boundary` | remove o limite |
+
+Retorno do limite:
+
+```json
+{
+  "geoJson": { "type": "FeatureCollection", "features": [ /* ... */ ] },
+  "cityName": "Moreira Sales",
+  "state": "PR",
+  "source": "IBGE",
+  "ibgeCode": "4116109",
+  "storageKey": "tenants/<id>/geo/<uuid>-ibge-4116109.geojson",
+  "pointCount": 412,
+  "updatedAt": "2026-07-31T12:00:00.000Z"
+}
+```
+
+Erros a tratar na tela de upload (todos `400` com mensagem pronta para exibir):
+arquivo que não é JSON; arquivo sem `Polygon`/`MultiPolygon`; e **coordenadas não
+geográficas** — o caso clássico do arquivo exportado em UTM/metros em vez de WGS84.
+Falha do IBGE devolve `503`.
+
+> ⚠️ **`insideCity` agora pode vir `null`.** Antes, prefeitura sem limite configurado caía
+> num polígono fixo embutido na API (o de Moreira Sales) e recebia `true`/`false`
+> mentirosos. Hoje, sem limite, a resposta é `null` = "não avaliado". Trate os três
+> estados: dentro / fora / não avaliado.
+
+### 4.2 Identidade visual
+
+| Método | Rota | Body | Retorno |
+| --- | --- | --- | --- |
+| POST | `/tenants/:id/logo/upload-url` | `{ filename, contentType }` | `{ uploadUrl, storageKey }` |
+| POST | `/tenants/:id/logo` | `{ storageKey, contentType }` | tenant com `logoUrl` |
+| DELETE | `/tenants/:id/logo` | — | tenant sem `logoUrl` |
+
+Mesmo fluxo pre-signed de 3 passos da capa de serviço (seção 7) — dá para reaproveitar o
+hook. Só aceita `image/*`; trocar a logo apaga a anterior sozinho.
+
+`displayName` e `primaryColor` (`#RRGGBB`) vão por `PATCH /tenants/:id`.
+
+### 4.3 O portal do cidadão lê tudo isso — `GET /public/tenant`
+
+Rota **pública**, exige só o header `x-tenant`. Chame uma vez no boot do portal, antes de
+renderizar:
+
+```json
+{
+  "slug": "moreira-sales",
+  "name": "Prefeitura de Moreira Sales",
+  "displayName": "Prefeitura Municipal",
+  "logoUrl": "https://d1oo....cloudfront.net/tenants/<id>/branding/<uuid>-brasao.png",
+  "primaryColor": "#0F62FE",
+  "cityName": "Moreira Sales",
+  "state": "PR"
+}
+```
+
+`displayName` cai para `name` quando não configurado. Use `primaryColor` como CSS custom
+property (`--brand`) para tematizar o portal inteiro.
 
 ---
 

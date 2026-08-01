@@ -5,7 +5,11 @@ import {
   S3Client,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  InternalServerErrorException,
+} from '@nestjs/common';
 
 import { env } from 'src/shared/config/env';
 
@@ -77,6 +81,49 @@ export class StorageService {
     });
   }
 
+  /**
+   * Reads an object into memory. Used when the API has to inspect a file the browser
+   * uploaded straight to S3 (e.g. validating a city-boundary GeoJSON).
+   *
+   * The size cap is not optional: the caller knows the key but not what was actually
+   * uploaded, and buffering an arbitrarily large object would take the process down.
+   */
+  async getObjectBuffer(
+    key: string,
+    maxBytes = 10 * 1024 * 1024,
+  ): Promise<Buffer> {
+    const client = this.ensureConfigured();
+
+    const response = await client.send(
+      new GetObjectCommand({ Bucket: env.s3Bucket, Key: key }),
+    );
+
+    // ContentLength lets us bail before transferring anything.
+    if (response.ContentLength && response.ContentLength > maxBytes) {
+      throw new BadRequestException(
+        `File is too large (limit: ${Math.floor(maxBytes / 1024)} KB).`,
+      );
+    }
+
+    const chunks: Buffer[] = [];
+    let size = 0;
+
+    for await (const chunk of response.Body as AsyncIterable<Uint8Array>) {
+      size += chunk.length;
+
+      // A missing/lying ContentLength must not get past the cap either.
+      if (size > maxBytes) {
+        throw new BadRequestException(
+          `File is too large (limit: ${Math.floor(maxBytes / 1024)} KB).`,
+        );
+      }
+
+      chunks.push(Buffer.from(chunk));
+    }
+
+    return Buffer.concat(chunks);
+  }
+
   /** Pre-signed GET URL, valid for env.s3PresignExpiresSeconds. */
   async getDownloadUrl(key: string, filename?: string): Promise<string> {
     const client = this.ensureConfigured();
@@ -92,6 +139,14 @@ export class StorageService {
     return getSignedUrl(client, command, {
       expiresIn: env.s3PresignExpiresSeconds,
     });
+  }
+
+  async deleteObject(key: string): Promise<void> {
+    const client = this.ensureConfigured();
+
+    await client.send(
+      new DeleteObjectCommand({ Bucket: env.s3Bucket, Key: key }),
+    );
   }
 
   // ---- Public assets (CDN-backed) ----

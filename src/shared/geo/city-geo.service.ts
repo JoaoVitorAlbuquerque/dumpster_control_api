@@ -1,34 +1,26 @@
 import { Injectable } from '@nestjs/common';
 import booleanPointInPolygon from '@turf/boolean-point-in-polygon';
 import { point } from '@turf/helpers';
-import * as fs from 'fs';
-import * as path from 'path';
+
+import { PrismaService } from 'src/shared/database/prisma.service';
+
+/**
+ * Parsed boundaries are cached per tenant: the geocode worker asks for them on every
+ * job, and re-reading tens of KB from the database and re-parsing them per address is
+ * pure waste. Short TTL so a boundary change takes effect without a restart.
+ */
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface CachedBoundary {
+  polygons: any[];
+  cachedAt: number;
+}
 
 @Injectable()
 export class CityGeoService {
-  private polygons: any[] = [];
+  private readonly cache = new Map<string, CachedBoundary>();
 
-  constructor() {
-    const geoPath = path.join(
-      process.cwd(),
-      'src',
-      'shared',
-      'geo',
-      'city.geojson',
-    );
-
-    try {
-      const geojson = JSON.parse(fs.readFileSync(geoPath, 'utf-8'));
-      this.polygons = CityGeoService.extractPolygons(geojson);
-    } catch {
-      this.polygons = [];
-    }
-
-    console.log(
-      '[CityGeoService] default polygons loaded:',
-      this.polygons.length,
-    );
-  }
+  constructor(private readonly prisma: PrismaService) {}
 
   /** Normalizes any GeoJSON shape into a list of polygon Features. */
   static extractPolygons(geojson: any): any[] {
@@ -59,14 +51,51 @@ export class CityGeoService {
     return [];
   }
 
-  // turf usa [lng, lat]. Optionally validate against tenant-specific polygons.
-  isInsideCity(lng: number, lat: number, polygons?: any[]): boolean {
-    const polys = polygons && polygons.length ? polygons : this.polygons;
+  /** Boundary configured for the tenant, or `[]` when it has none. */
+  async getTenantPolygons(tenantId: string): Promise<any[]> {
+    const hit = this.cache.get(tenantId);
+
+    if (hit && Date.now() - hit.cachedAt < CACHE_TTL_MS) {
+      return hit.polygons;
+    }
+
+    const tenant = await this.prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { config: true },
+    });
+
+    const config = (tenant?.config ?? {}) as Record<string, any>;
+    const polygons = CityGeoService.extractPolygons(config.cityGeoJson);
+
+    this.cache.set(tenantId, { polygons, cachedAt: Date.now() });
+
+    return polygons;
+  }
+
+  /** Drops the cached boundary so the next job picks up a fresh one. */
+  invalidate(tenantId: string): void {
+    this.cache.delete(tenantId);
+  }
+
+  /**
+   * turf works in [lng, lat].
+   *
+   * Returns `null` when the tenant has no boundary configured — deliberately not
+   * `false`. There used to be a fallback to a bundled city.geojson, which meant a
+   * prefeitura without a boundary had its addresses validated against *another*
+   * municipality. Saying "not evaluated" is the only honest answer here.
+   */
+  isInsideCity(lng: number, lat: number, polygons?: any[]): boolean | null {
+    if (!polygons || polygons.length === 0) {
+      return null;
+    }
+
     const pt = point([lng, lat]);
 
-    for (const poly of polys) {
+    for (const poly of polygons) {
       if (booleanPointInPolygon(pt, poly)) return true;
     }
+
     return false;
   }
 }

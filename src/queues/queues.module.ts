@@ -1,7 +1,6 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { env } from 'src/shared/config/env';
-import { CityGeoService } from 'src/shared/geo/city-geo.service';
 import { MapboxService } from 'src/shared/mapbox/mapbox.service';
 import { GeocodeProcessor } from './geocode.processor';
 import { GeocodeQueue } from './geocode.queue';
@@ -33,7 +32,6 @@ import { ReportsQueue } from './reports.queue';
     ReportsQueue,
     ReportsProcessor,
     MapboxService,
-    CityGeoService,
   ],
   exports: [MailQueue, GeocodeQueue, ReportsQueue],
 })

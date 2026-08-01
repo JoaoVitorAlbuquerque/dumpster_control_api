@@ -52,6 +52,9 @@ export class GeocodeProcessor extends WorkerHost {
   /**
    * Resolves the address through Mapbox and validates it against the tenant's city
    * boundary. Shared by both job types.
+   *
+   * `insideCity` comes back `null` when the tenant has no boundary configured — the
+   * check simply was not performed, which is different from "outside the city".
    */
   private async resolveLocation(address: string, tenantId: string) {
     const tenant = await this.prisma.tenant.findUnique({
@@ -61,9 +64,8 @@ export class GeocodeProcessor extends WorkerHost {
 
     const config = (tenant?.config ?? {}) as Record<string, any>;
     const geo = await this.mapbox.geocode(address, config.cityName);
-    const polygons = config.cityGeoJson
-      ? CityGeoService.extractPolygons(config.cityGeoJson)
-      : undefined;
+    // Cached per tenant: this runs once per geocoded address.
+    const polygons = await this.cityGeo.getTenantPolygons(tenantId);
 
     return {
       geo,
