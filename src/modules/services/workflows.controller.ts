@@ -27,11 +27,13 @@ export class WorkflowsController {
   }
 
   @Get()
+  @Roles(Role.ADMIN, Role.OPERATOR)
   findAll() {
     return this.workflows.findAll();
   }
 
   @Get(':id')
+  @Roles(Role.ADMIN, Role.OPERATOR)
   findOne(@Param('id', ParseUUIDPipe) id: string) {
     return this.workflows.findOne(id);
   }

@@ -81,6 +81,7 @@ export class TenantsController {
   @ApiOperation({
     summary: 'Limite geográfico da cidade (polígono simplificado + metadados).',
   })
+  @Roles(Role.ADMIN, Role.OPERATOR)
   @Get(':id/city-boundary')
   findBoundary(@Param('id', ParseUUIDPipe) id: string) {
     return this.cityBoundary.findOne(id);

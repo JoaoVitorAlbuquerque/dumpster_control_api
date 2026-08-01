@@ -31,11 +31,13 @@ export class AssetCategoriesController {
   }
 
   @Get()
+  @Roles(Role.ADMIN, Role.OPERATOR)
   findAll() {
     return this.service.findAll();
   }
 
   @Get(':id')
+  @Roles(Role.ADMIN, Role.OPERATOR)
   findOne(@Param('id', ParseUUIDPipe) id: string) {
     return this.service.findOne(id);
   }

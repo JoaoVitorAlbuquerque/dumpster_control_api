@@ -33,6 +33,7 @@ export class ServicesController {
   }
 
   @Get()
+  @Roles(Role.ADMIN, Role.OPERATOR)
   findAll() {
     return this.services.findAll();
   }
@@ -48,6 +49,7 @@ export class ServicesController {
   }
 
   @Get(':id')
+  @Roles(Role.ADMIN, Role.OPERATOR)
   findOne(@Param('id', ParseUUIDPipe) id: string) {
     return this.services.findOne(id);
   }
