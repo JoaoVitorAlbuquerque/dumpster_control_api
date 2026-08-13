@@ -507,6 +507,47 @@ Substitui/complementa os exports síncronos. Fluxo com **polling**:
 **Tela:** botão "Gerar relatório" → modal de filtros → item na lista de relatórios com
 badge de status atualizando → botão "Baixar" quando pronto.
 
+### 6.1 Listar, baixar e excluir
+
+| Método | Rota | Retorno |
+| --- | --- | --- |
+| GET | `/reports` | `{ data: [...], totalCount }` — filtros `type`, `status`, `page`, `limit` |
+| GET | `/reports/:id` | status + `downloadUrl` (para o polling) |
+| GET | `/reports/:id/download-url` | `{ downloadUrl, filename }` |
+| DELETE | `/reports/:id` | `{ ok: true }` — remove o registro **e o arquivo no S3** |
+
+⛔ **Não guarde ids de relatório em `localStorage`.** `GET /reports` já devolve só os
+relatórios da prefeitura atual — o backend resolve o tenant pelo JWT. Um id cacheado de
+outra prefeitura simplesmente não aparece na lista, o que elimina a tentativa de carregar
+um relatório alheio (e o 404 que vinha dela). Ao trocar de prefeitura, basta refazer a
+listagem.
+
+Cada item da lista:
+
+```json
+{
+  "id": "…", "type": "REQUESTS_EXCEL", "status": "DONE",
+  "filename": "solicitacoes-….xlsx", "error": null,
+  "hasFile": true,
+  "requestedById": "…", "filters": { "…": "…" },
+  "createdAt": "…", "updatedAt": "…"
+}
+```
+
+- **`hasFile`** diz se há arquivo para baixar — use-o para habilitar o botão, em vez de
+  inferir de `status`. A `storageKey` (caminho no S3) **nunca** é exposta.
+- **A listagem não traz `downloadUrl`.** URLs pre-signed são credenciais de curta duração;
+  assinar uma por linha entregaria acesso a arquivos que ninguém pediu, e elas expirariam
+  numa tela aberta há 20 minutos. **Chame `GET /reports/:id/download-url` no clique** e
+  navegue para a URL retornada.
+- `GET /reports/:id/download-url` devolve `404` com mensagem pronta quando ainda está
+  sendo gerado ou quando falhou — exiba a mensagem da API.
+
+**Exclusão** devolve `409` enquanto `status ∈ {PENDING, PROCESSING}`: apagar nesse momento
+deixaria o worker subir o arquivo depois do registro sumir, criando um objeto órfão no S3.
+Desabilite o botão de excluir nesses dois status e mostre a mensagem da API se o usuário
+insistir.
+
 > Os exports **síncronos** legados ainda existem em `/requests/export/excel`,
 > `/requests/approved/pdf`, `/requests/abuse/export` (retornam o arquivo direto como
 > blob). Prefira o fluxo assíncrono para relatórios pesados.
