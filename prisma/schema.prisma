@@ -85,6 +85,39 @@ enum AssetEventType {
   ATTACHMENT_ADDED
   ASSIGNED
   RELEASED
+  MAINTENANCE_STARTED
+  MAINTENANCE_FINISHED
+  FUELED
+}
+
+enum MaintenanceType {
+  PREVENTIVE
+  CORRECTIVE
+  INSPECTION
+}
+
+enum MaintenanceStatus {
+  SCHEDULED
+  IN_PROGRESS
+  DONE
+  CANCELLED
+}
+
+/// Costs that are neither a repair nor fuel, but still weigh on the asset's TCO.
+enum ExpenseCategory {
+  LICENSING
+  INSURANCE
+  FINE
+  TIRES
+  TAX
+  DEPRECIATION
+  OTHER
+}
+
+/// Which meter an asset is measured by: vehicles run on kilometres, machines on hours.
+enum MeterKind {
+  ODOMETER
+  HOUR_METER
 }
 
 enum AttachmentKind {
@@ -121,16 +154,20 @@ model Tenant {
   updatedAt DateTime  @updatedAt @map("updated_at")
   deletedAt DateTime? @map("deleted_at")
 
-  accounts        Account[]
-  requests        Request[]
-  refreshTokens   RefreshToken[]
-  auditLogs       AuditLog[]
-  reports         Report[]
-  assets          Asset[]
-  assetCategories AssetCategory[]
-  services        Service[]
-  serviceWorkflows ServiceWorkflow[]
-  serviceOrders   ServiceOrder[]
+  accounts          Account[]
+  requests          Request[]
+  refreshTokens     RefreshToken[]
+  auditLogs         AuditLog[]
+  reports           Report[]
+  assets            Asset[]
+  assetCategories   AssetCategory[]
+  assetMaintenances AssetMaintenance[]
+  assetFuelings     AssetFueling[]
+  assetExpenses     AssetExpense[]
+  maintenancePlans  MaintenancePlan[]
+  services          Service[]
+  serviceWorkflows  ServiceWorkflow[]
+  serviceOrders     ServiceOrder[]
 
   @@map("tenants")
 }
@@ -278,9 +315,10 @@ model AssetCategory {
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
-  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  assets   Asset[]
-  services Service[]
+  tenant           Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  assets           Asset[]
+  services         Service[]
+  maintenancePlans MaintenancePlan[]
 
   @@unique([tenantId, name])
   @@index([tenantId])
@@ -305,15 +343,19 @@ model Asset {
   updatedAt         DateTime    @updatedAt @map("updated_at")
   deletedAt         DateTime?   @map("deleted_at")
 
-  tenant      Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  category    AssetCategory?    @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  responsible Account?          @relation(fields: [responsibleId], references: [id], onDelete: SetNull)
-  vehicle     AssetVehicle?
-  machine     AssetMachine?
-  dumpster    AssetDumpster?
-  events        AssetEvent[]
-  attachments   AssetAttachment[]
-  serviceOrders ServiceOrder[]
+  tenant           Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  category         AssetCategory?     @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  responsible      Account?           @relation(fields: [responsibleId], references: [id], onDelete: SetNull)
+  vehicle          AssetVehicle?
+  machine          AssetMachine?
+  dumpster         AssetDumpster?
+  events           AssetEvent[]
+  attachments      AssetAttachment[]
+  serviceOrders    ServiceOrder[]
+  maintenances     AssetMaintenance[]
+  fuelings         AssetFueling[]
+  expenses         AssetExpense[]
+  maintenancePlans MaintenancePlan[]
 
   @@unique([tenantId, code])
   @@index([tenantId])
@@ -401,6 +443,130 @@ model AssetAttachment {
   @@map("asset_attachments")
 }
 
+/// Recurring service rule ("oil change every 10,000 km or 6 months"). Attached either
+/// to a single asset or to a whole category, never both.
+model MaintenancePlan {
+  id            String          @id @default(uuid()) @db.Uuid
+  tenantId      String          @map("tenant_id") @db.Uuid
+  name          String
+  assetId       String?         @map("asset_id") @db.Uuid
+  categoryId    String?         @map("category_id") @db.Uuid
+  type          MaintenanceType @default(PREVENTIVE)
+  /// Interval in kilometres / engine hours / days. At least one must be set.
+  everyKm       Int?            @map("every_km")
+  everyHours    Int?            @map("every_hours")
+  everyDays     Int?            @map("every_days")
+  estimatedCost Decimal?        @map("estimated_cost") @db.Decimal(12, 2)
+  description   String?
+  isActive      Boolean         @default(true) @map("is_active")
+  createdAt     DateTime        @default(now()) @map("created_at")
+  updatedAt     DateTime        @updatedAt @map("updated_at")
+
+  tenant       Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  asset        Asset?             @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  category     AssetCategory?     @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  maintenances AssetMaintenance[]
+
+  @@index([tenantId])
+  @@index([tenantId, assetId])
+  @@map("maintenance_plans")
+}
+
+/// A repair or service on an asset. While IN_PROGRESS the asset is locked in
+/// MAINTENANCE, which is what keeps it out of the assignable pool.
+model AssetMaintenance {
+  id             String            @id @default(uuid()) @db.Uuid
+  tenantId       String            @map("tenant_id") @db.Uuid
+  assetId        String            @map("asset_id") @db.Uuid
+  planId         String?           @map("plan_id") @db.Uuid
+  /// A corrective job often originates from a service order that broke down.
+  serviceOrderId String?           @map("service_order_id") @db.Uuid
+  type           MaintenanceType
+  status         MaintenanceStatus @default(SCHEDULED)
+  title          String
+  description    String?
+  scheduledFor   DateTime?         @map("scheduled_for")
+  startedAt      DateTime?         @map("started_at")
+  finishedAt     DateTime?         @map("finished_at")
+  /// Time the asset was unavailable, written on finish so reports never have to
+  /// recompute it from the timestamps.
+  downtimeHours  Decimal?          @map("downtime_hours") @db.Decimal(10, 2)
+  /// Meter reading when the work was done — feeds the next preventive due date.
+  meterReading   Int?              @map("meter_reading")
+  meterKind      MeterKind?        @map("meter_kind")
+  partsCost      Decimal           @default(0) @map("parts_cost") @db.Decimal(12, 2)
+  laborCost      Decimal           @default(0) @map("labor_cost") @db.Decimal(12, 2)
+  supplier       String?
+  invoiceNumber  String?           @map("invoice_number")
+  cancelReason   String?           @map("cancel_reason")
+  openedById     String?           @map("opened_by_id") @db.Uuid
+  closedById     String?           @map("closed_by_id") @db.Uuid
+  createdAt      DateTime          @default(now()) @map("created_at")
+  updatedAt      DateTime          @updatedAt @map("updated_at")
+
+  tenant Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  asset  Asset            @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  plan   MaintenancePlan? @relation(fields: [planId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, assetId])
+  @@index([tenantId, status])
+  @@index([tenantId, scheduledFor])
+  @@map("asset_maintenances")
+}
+
+/// Fuel entry. Only VEHICLE and MACHINE assets have one (see tracks-fuel.ts).
+model AssetFueling {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @map("tenant_id") @db.Uuid
+  assetId       String    @map("asset_id") @db.Uuid
+  filledAt      DateTime  @map("filled_at")
+  liters        Decimal   @db.Decimal(10, 3)
+  pricePerLiter Decimal   @map("price_per_liter") @db.Decimal(10, 3)
+  /// liters × pricePerLiter, computed server-side.
+  totalCost     Decimal   @map("total_cost") @db.Decimal(12, 2)
+  fuelType      String?   @map("fuel_type")
+  /// Required: without a reading there is no consumption to compute.
+  meterReading  Int       @map("meter_reading")
+  meterKind     MeterKind @map("meter_kind")
+  /// Consumption is only meaningful between two full tanks.
+  fullTank      Boolean   @default(true) @map("full_tank")
+  supplier      String?
+  driverId      String?   @map("driver_id") @db.Uuid
+  note          String?
+  createdById   String?   @map("created_by_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  asset  Asset  @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, assetId, filledAt])
+  @@map("asset_fuelings")
+}
+
+/// Costs that are neither maintenance nor fuel (licensing, insurance, fines...).
+/// Without these the cost of ownership is always understated.
+model AssetExpense {
+  id             String          @id @default(uuid()) @db.Uuid
+  tenantId       String          @map("tenant_id") @db.Uuid
+  assetId        String          @map("asset_id") @db.Uuid
+  category       ExpenseCategory
+  description    String?
+  amount         Decimal         @db.Decimal(12, 2)
+  incurredAt     DateTime        @map("incurred_at")
+  dueDate        DateTime?       @map("due_date")
+  supplier       String?
+  documentNumber String?         @map("document_number")
+  createdById    String?         @map("created_by_id") @db.Uuid
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  asset  Asset  @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, assetId, incurredAt])
+  @@map("asset_expenses")
+}
+
 model ServiceWorkflow {
   id        String   @id @default(uuid()) @db.Uuid
   tenantId  String   @map("tenant_id") @db.Uuid
@@ -409,10 +575,10 @@ model ServiceWorkflow {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  tenant       Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  states       WorkflowState[]
-  transitions  WorkflowTransition[]
-  services     Service[]
+  tenant        Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  states        WorkflowState[]
+  transitions   WorkflowTransition[]
+  services      Service[]
   serviceOrders ServiceOrder[]
 
   @@unique([tenantId, name])
@@ -493,45 +659,45 @@ model Service {
 }
 
 model ServiceOrder {
-  id                 String    @id @default(uuid()) @db.Uuid
-  tenantId           String    @map("tenant_id") @db.Uuid
-  serviceId          String    @map("service_id") @db.Uuid
-  workflowId         String    @map("workflow_id") @db.Uuid
-  currentStateId     String    @map("current_state_id") @db.Uuid
+  id                 String         @id @default(uuid()) @db.Uuid
+  tenantId           String         @map("tenant_id") @db.Uuid
+  serviceId          String         @map("service_id") @db.Uuid
+  workflowId         String         @map("workflow_id") @db.Uuid
+  currentStateId     String         @map("current_state_id") @db.Uuid
   protocol           String
-  requesterAccountId String?   @map("requester_account_id") @db.Uuid
-  requesterName      String    @map("requester_name")
-  requesterContact   String?   @map("requester_contact")
-  requesterCpf       String?   @map("requester_cpf")
-  requesterEmail     String?   @map("requester_email")
+  requesterAccountId String?        @map("requester_account_id") @db.Uuid
+  requesterName      String         @map("requester_name")
+  requesterContact   String?        @map("requester_contact")
+  requesterCpf       String?        @map("requester_cpf")
+  requesterEmail     String?        @map("requester_email")
   // Address is typed by the requester; the geocode worker fills in the
   // normalized form, coordinates and city validation (same flow as Request).
   address            String?
-  addressFormatted   String?   @map("address_formatted")
-  latitude           Decimal?  @db.Decimal(10, 7)
-  longitude          Decimal?  @db.Decimal(10, 7)
+  addressFormatted   String?        @map("address_formatted")
+  latitude           Decimal?       @db.Decimal(10, 7)
+  longitude          Decimal?       @db.Decimal(10, 7)
   geocodeStatus      GeocodeStatus? @map("geocode_status")
-  geocodeProvider    String?   @map("geocode_provider")
-  geocodeRelevance   Float?    @map("geocode_relevance")
-  geocodedAt         DateTime? @map("geocoded_at")
-  geocodeError       String?   @map("geocode_error")
-  insideCity         Boolean?  @map("inside_city")
-  assignedToId       String?   @map("assigned_to_id") @db.Uuid
+  geocodeProvider    String?        @map("geocode_provider")
+  geocodeRelevance   Float?         @map("geocode_relevance")
+  geocodedAt         DateTime?      @map("geocoded_at")
+  geocodeError       String?        @map("geocode_error")
+  insideCity         Boolean?       @map("inside_city")
+  assignedToId       String?        @map("assigned_to_id") @db.Uuid
   /// Asset serving this order. Kept after completion as the historical record of
   /// which asset was used (the asset itself is released back to AVAILABLE).
-  assetId            String?   @map("asset_id") @db.Uuid
+  assetId            String?        @map("asset_id") @db.Uuid
   /// What the dumpster will be used for. Only collected for services whose asset
   /// category is of kind DUMPSTER; null for every other service.
   activity           Activity?
-  priority           Priority  @default(LOW)
+  priority           Priority       @default(LOW)
   description        String?
-  scheduledFor       DateTime? @map("scheduled_for")
-  completedAt        DateTime? @map("completed_at")
+  scheduledFor       DateTime?      @map("scheduled_for")
+  completedAt        DateTime?      @map("completed_at")
   rating             Int?
-  ratingComment      String?   @map("rating_comment")
-  isActive           Boolean   @default(true) @map("is_active")
-  createdAt          DateTime  @default(now()) @map("created_at")
-  updatedAt          DateTime  @updatedAt @map("updated_at")
+  ratingComment      String?        @map("rating_comment")
+  isActive           Boolean        @default(true) @map("is_active")
+  createdAt          DateTime       @default(now()) @map("created_at")
+  updatedAt          DateTime       @updatedAt @map("updated_at")
 
   tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   service    Service             @relation(fields: [serviceId], references: [id], onDelete: Restrict)

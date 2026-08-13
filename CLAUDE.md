@@ -146,7 +146,21 @@ and the pristine file is archived in the private bucket.
 - **Assets are locked to one order at a time.** Assignment uses a conditional
   `updateMany({ where: { status: 'AVAILABLE' } })` as a compare-and-swap and 409s on
   contention. Reaching a final state releases the asset but keeps `assetId` on the order
-  as history.
+  as history. **`MaintenanceService.start` uses the same lock** for the same reason — an
+  asset cannot be in the workshop and in the field at once. Both go through
+  `openServiceOrderStateIds()` (`assets/open-service-orders.ts`) to decide whether an
+  order still counts as open; keep that single definition.
+- **Meters only move forward.** `AssetVehicle.odometer` / `AssetMachine.hourMeter` are
+  advanced by fuel entries and by closing a maintenance. A reading lower than the current
+  one is a 400, not a silent write: one mistyped digit corrupts every consumption figure
+  that follows.
+- **Fuel is only for `VEHICLE` and `MACHINE`** (`assets/tracks-fuel.ts`, mirroring
+  `requires-activity.ts`). Consumption (`kmPerLiter`) is computed **only between two
+  full tanks** — with a partial fill the litres burned are unknown, so the value is
+  `null` rather than a plausible lie.
+- **Money is `Decimal` in the database.** Adding two Prisma `Decimal`s with `+`
+  concatenates strings. Aggregate with `_sum` and cross into `number` at the boundary
+  (`AssetCostsService` does this consistently).
 - Storage (S3) is **fail-closed**: the app boots without credentials and
   `StorageService` throws only when actually used. Uploads use pre-signed PUT + a confirm
   call; the file never passes through the API.

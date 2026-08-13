@@ -330,6 +330,164 @@ Download: `GET /assets/attachments/:attachmentId/download-url` → `{ downloadUr
 > ⚠️ Storage exige S3 configurado no backend. Sem isso, esses endpoints retornam erro
 > claro — trate exibindo "upload indisponível".
 
+### 5.1 Manutenção e Custos (NOVO) — `@Roles(ADMIN, OPERATOR)`
+
+O ciclo de manutenção do ativo, o custo real de operação e o controle de abastecimento.
+
+#### Ciclo da manutenção
+
+`SCHEDULED → IN_PROGRESS → DONE` (ou `CANCELLED` a qualquer momento antes de concluir).
+
+| Método | Rota | Efeito |
+| --- | --- | --- |
+| POST | `/maintenances` | abre (use `startNow: true` para já iniciar) |
+| GET | `/maintenances` | lista — filtros `assetId`, `type`, `status`, `startDate`, `endDate`, `page`, `limit` |
+| GET | `/maintenances/:id` | detalhe |
+| PATCH | `/maintenances/:id` | edita agendamento, descrição e custos |
+| POST | `/maintenances/:id/start` | **trava o ativo em `MAINTENANCE`** |
+| POST | `/maintenances/:id/finish` | custos + indisponibilidade + devolve o ativo |
+| POST | `/maintenances/:id/cancel` | `{ reason }` obrigatório |
+
+Tipos: `PREVENTIVE`, `CORRECTIVE`, `INSPECTION`.
+
+⚠️ **`start` pode devolver `409`** — e a mensagem já diz o que fazer, citando o protocolo:
+
+> `O ativo VEI-0012 está em uso pela OS OS7K2P1Q. Libere o ativo dessa ordem antes de
+> iniciar a manutenção.`
+
+Exiba a mensagem da API como está e ofereça um atalho para a OS. Só um ativo `AVAILABLE`
+entra em manutenção.
+
+**Enquanto está `IN_PROGRESS`, o ativo some de `GET /services/:id/available-assets`** —
+não é possível atribuí-lo a uma OS. Ao finalizar ele volta a `AVAILABLE` sozinho.
+
+Body do `finish`:
+
+```json
+{
+  "partsCost": 250.50, "laborCost": 120,
+  "supplier": "Oficina Central", "invoiceNumber": "NF 4471",
+  "meterReading": 80500,
+  "description": "Troca de óleo, filtro de ar e de combustível"
+}
+```
+
+O `meterReading` é a leitura no fechamento (km ou horas): atualiza o ativo e serve de
+base para a próxima preventiva. A resposta traz `totalCost` (peças + mão de obra) e
+`downtimeHours`, calculados no servidor.
+
+#### Planos preventivos — `/maintenance-plans`
+
+CRUD normal, mais o painel. Um plano aponta para **um ativo (`assetId`) ou uma categoria
+inteira (`categoryId`)** — nunca os dois — e precisa de ao menos um intervalo:
+`everyKm`, `everyHours` ou `everyDays`.
+
+**`GET /maintenance-plans/due`** é a tela que interessa. Filtros: `assetId`,
+`categoryId`, `kind`, `status`.
+
+```json
+[{
+  "planId": "…", "planName": "Troca de óleo", "type": "PREVENTIVE",
+  "asset": { "id": "…", "code": "VEI-0012", "name": "Caminhão", "kind": "VEHICLE" },
+  "status": "DUE",
+  "basedOn": "LAST_MAINTENANCE",
+  "lastMaintenanceAt": "2026-02-11T13:02:00.000Z",
+  "kmRemaining": -500, "hoursRemaining": null, "daysRemaining": 42,
+  "estimatedCost": 380
+}]
+```
+
+- **`status`**: `DUE` (vencido — algum intervalo esgotou), `SOON` (dentro dos últimos 10%
+  do intervalo) ou `OK`. Já vem ordenado do mais atrasado para o menos.
+- **`*Remaining` negativo** = passou do ponto. `-500` em `kmRemaining` é "500 km além do
+  previsto".
+- **`basedOn`** explica de onde a contagem parte, e é o que evita a dúvida do usuário na
+  primeira vez que abre a tela:
+  - `LAST_MAINTENANCE` — conta desde o último serviço concluído daquele plano;
+  - `NEVER_SERVICED` — **nunca foi feito**, então conta a vida inteira do ativo. Uma
+    frota que já existia aparece como `DUE` no primeiro uso; é a resposta correta (o
+    serviço não aconteceu). Registre a primeira manutenção e o ciclo passa a contar dali.
+- Intervalos que não se aplicam ao tipo do ativo vêm `null` (`kmRemaining` só para
+  `VEHICLE`, `hoursRemaining` só para `MACHINE`).
+
+#### Abastecimento — `/assets/:id/fuelings`
+
+⚠️ **Só `VEHICLE` e `MACHINE`.** Em caçamba ou equipamento a API devolve `400`. Esconda a
+aba de combustível quando `asset.kind` não for um desses dois.
+
+`POST` com `{ filledAt, liters, pricePerLiter, meterReading, fullTank?, fuelType?,
+supplier?, driverId?, note? }`.
+
+- **Não envie `totalCost`** — é `liters × pricePerLiter`, calculado no servidor.
+- `meterReading` é **obrigatório** e **não pode ser menor que a leitura atual do ativo**
+  (`400`). Odômetro não anda para trás, e um dígito trocado envenena todo o consumo dali
+  para frente. Mostre a leitura atual no formulário como referência.
+- Cada lançamento **atualiza o odômetro/horímetro do ativo**, que é o que alimenta as
+  preventivas por km.
+
+`GET` devolve o histórico (mais recente primeiro) com o consumo de cada trecho:
+
+```json
+{ "…": "…", "distanceSincePrevious": 400, "kmPerLiter": 8, "hoursPerLiter": null }
+```
+
+⚠️ **`kmPerLiter` só é calculado entre dois abastecimentos de tanque cheio.** Com
+`fullTank: false` não se sabe quanto restou no tanque, então qualquer número seria
+inventado — nesses casos vem `null`. Na tela, mostre "—" e um tooltip explicando, em vez
+de `0`. Maquinário usa `hoursPerLiter` no lugar de `kmPerLiter`.
+
+#### Despesas — `/assets/:id/expenses`
+
+`GET` / `POST` / `PATCH :expenseId` / `DELETE :expenseId`. Categorias: `LICENSING`,
+`INSURANCE`, `FINE`, `TIRES`, `TAX`, `DEPRECIATION`, `OTHER`.
+Body: `{ category, amount, incurredAt, description?, dueDate?, supplier?, documentNumber? }`.
+
+É o que faz o custo fechar: sem IPVA, seguro e multa, o total por ativo fica sempre
+subestimado.
+
+#### Custo de operação
+
+**`GET /assets/:id/costs`** — ficha financeira. Filtros: `startDate`, `endDate`
+(padrão: últimos 12 meses) e `bucket` (`month` | `day`).
+
+```json
+{
+  "asset": { "id": "…", "code": "VEI-0012", "name": "Caminhão", "kind": "VEHICLE" },
+  "period": { "startDate": "…", "endDate": "…" },
+  "summary": {
+    "total": 2950.75, "maintenance": 2000, "fuel": 600, "expenses": 350.75,
+    "maintenanceCount": 1, "downtimeHours": 96.5,
+    "availabilityRate": 94.7, "costPerDistance": 3.69
+  },
+  "byMaintenanceType": [{ "type": "CORRECTIVE", "cost": 2000, "count": 1 }],
+  "byExpenseCategory": [{ "category": "LICENSING", "amount": 350.75, "count": 1 }],
+  "fuel": { "liters": 100, "cost": 600, "entries": 1, "avgPricePerLiter": 6,
+            "avgConsumption": 8, "consumptionUnit": "km/L" },
+  "meters": { "kind": "ODOMETER", "current": 200800, "traveledInPeriod": 800 },
+  "timeSeries": [{ "date": "2026-07", "maintenance": 0, "fuel": 600, "expenses": 0, "total": 600 }]
+}
+```
+
+**`GET /assets/costs`** — ranking entre ativos, ordenado por custo total. Filtros:
+período, `kind`, `categoryId`. É a tela de decisão "consertar ou substituir".
+
+```json
+{ "period": { "…": "…" }, "data": [{
+  "asset": { "id": "…", "code": "MAQ-003", "name": "Retroescavadeira", "kind": "MACHINE", "category": {} },
+  "total": 48200.10, "maintenance": 31000, "fuel": 16200.10, "expenses": 1000,
+  "maintenanceCount": 12, "correctiveCount": 10, "correctiveRatio": 83.3,
+  "downtimeHours": 412.5
+}]}
+```
+
+`correctiveRatio` é o número a destacar: um ativo cujas manutenções são quase todas
+**corretivas** está falhando, não só envelhecendo. Combinado com `downtimeHours`, é o
+argumento para substituição.
+
+Valores monetários vêm como `number` já arredondados (2 casas); `availabilityRate`,
+`correctiveRatio` e `consumo` já vêm em % / unidade prontos para exibir. Campos sem base
+de cálculo vêm `null` — trate como "—", nunca como zero.
+
 ---
 
 ## 6. Relatórios assíncronos (NOVO) — `/reports` (`@Roles(ADMIN, OPERATOR)`)

@@ -16,6 +16,7 @@ import {
 } from './dto/asset-attachment.dto';
 import { CreateAssetDto } from './dto/create-asset.dto';
 import { UpdateAssetDto } from './dto/update-asset.dto';
+import { openServiceOrderStateIds } from './open-service-orders';
 
 const EXT_INCLUDE = {
   category: true,
@@ -140,7 +141,7 @@ export class AssetsService {
    * relation to WorkflowState, hence the id lookup.
    */
   async findAvailable(categoryId?: string) {
-    const openStateIds = await this.openServiceOrderStateIds();
+    const openStateIds = await openServiceOrderStateIds(this.prisma);
 
     return this.prisma.client.asset.findMany({
       where: {
@@ -164,16 +165,6 @@ export class AssetsService {
       include: EXT_INCLUDE,
       orderBy: { name: 'asc' },
     });
-  }
-
-  /** Workflow states that still count as "in progress" (not DONE nor CANCELLED). */
-  private async openServiceOrderStateIds(): Promise<string[]> {
-    const states = await this.prisma.client.workflowState.findMany({
-      where: { category: { notIn: ['DONE', 'CANCELLED'] } },
-      select: { id: true },
-    });
-
-    return states.map((s) => s.id);
   }
 
   async findOne(id: string) {
