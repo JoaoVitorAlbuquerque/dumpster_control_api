@@ -121,17 +121,39 @@ export class AccountsService {
 
     let account;
     try {
-      account = await this.prisma.client.account.create({
-        data: {
-          tenantId: this.tenantContext.tenantId,
-          name: dto.name,
-          cpf: dto.cpf,
-          email: dto.email,
-          password,
-          passwordInitializedAt: null,
-          role: dto.role,
-        },
-        select: SAFE_ACCOUNT_SELECT,
+      // Creating an account grants privileges, so the audit entry is part of the
+      // operation: if it cannot be recorded, the account must not exist. Keeping both
+      // in one transaction also means a failed attempt leaves nothing behind — the
+      // admin can simply retry instead of hitting "email already exists".
+      account = await this.prisma.client.$transaction(async (tx) => {
+        const created = await tx.account.create({
+          data: {
+            tenantId: this.tenantContext.tenantId,
+            name: dto.name,
+            cpf: dto.cpf,
+            email: dto.email,
+            password,
+            passwordInitializedAt: null,
+            role: dto.role,
+          },
+          select: SAFE_ACCOUNT_SELECT,
+        });
+
+        await this.auditLogsService.create(
+          {
+            actorAccountId: userId,
+            entityId: created.id,
+            action: 'CREATE',
+            entity: 'Account',
+            before: null,
+            after: this.toSafeAccount(created),
+            ip: req?.ip,
+            userAgent: req?.headers['user-agent'],
+          },
+          tx,
+        );
+
+        return created;
       });
     } catch (error: any) {
       if (error?.code === 'P2002') {
@@ -142,17 +164,10 @@ export class AccountsService {
       throw error;
     }
 
-    await this.auditLogsService.create({
-      actorAccountId: userId,
-      entityId: account.id,
-      action: 'CREATE',
-      entity: 'Account',
-      before: null,
-      after: this.toSafeAccount(account),
-      ip: req?.ip,
-      userAgent: req?.headers['user-agent'],
-    });
-
+    // Outside the transaction on purpose: Redis and the mail queue are external, and
+    // holding a database transaction open across them would pin a connection for the
+    // round trip. A failure here leaves an account without an invite, which is what
+    // "resend invite" recovers from.
     await this.sendInvite(account);
 
     return this.toSafeAccount(account);
@@ -213,31 +228,41 @@ export class AccountsService {
       throw new ForbiddenException('SUPER_ADMIN cannot be managed here.');
     }
 
-    const after = await this.prisma.client.account.update({
-      where: { id: accountId },
-      data: dto,
-      select: SAFE_ACCOUNT_SELECT,
-    });
-
-    if (
-      dto.isActive === false ||
-      (dto.role !== undefined && dto.role !== before.role)
-    ) {
-      await this.prisma.refreshToken.updateMany({
-        where: { accountId, revokedAt: null },
-        data: { revokedAt: new Date() },
+    // Same reasoning as create: changing a role or deactivating an account is a
+    // privilege change, and it commits together with its audit entry or not at all.
+    const after = await this.prisma.client.$transaction(async (tx) => {
+      const updated = await tx.account.update({
+        where: { id: accountId },
+        data: dto,
+        select: SAFE_ACCOUNT_SELECT,
       });
-    }
 
-    await this.auditLogsService.create({
-      actorAccountId: userId,
-      entityId: accountId,
-      action: 'UPDATE',
-      entity: 'Account',
-      before: this.toSafeAccount(before),
-      after: this.toSafeAccount(after),
-      ip: req?.ip,
-      userAgent: req?.headers['user-agent'],
+      if (
+        dto.isActive === false ||
+        (dto.role !== undefined && dto.role !== before.role)
+      ) {
+        // Losing the old role must not leave live sessions carrying it.
+        await tx.refreshToken.updateMany({
+          where: { accountId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+
+      await this.auditLogsService.create(
+        {
+          actorAccountId: userId,
+          entityId: accountId,
+          action: 'UPDATE',
+          entity: 'Account',
+          before: this.toSafeAccount(before),
+          after: this.toSafeAccount(updated),
+          ip: req?.ip,
+          userAgent: req?.headers['user-agent'],
+        },
+        tx,
+      );
+
+      return updated;
     });
 
     return this.toSafeAccount(after);

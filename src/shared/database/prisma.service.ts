@@ -32,3 +32,16 @@ export class PrismaService extends PrismaClient implements OnModuleInit {
     return this.extendedClient;
   }
 }
+
+/** The tenant-scoped client returned by `PrismaService.client`. */
+export type TenantScopedClient = PrismaService['client'];
+
+/**
+ * Client handed to a `$transaction` callback: the same tenant-scoped models, minus the
+ * connection/transaction controls Prisma denies inside one. Services that must join an
+ * ongoing transaction take this instead of PrismaService.
+ */
+export type TenantScopedTransactionClient = Omit<
+  TenantScopedClient,
+  '$connect' | '$disconnect' | '$on' | '$transaction' | '$use' | '$extends'
+>;

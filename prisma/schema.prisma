@@ -249,9 +249,8 @@ model Request {
   updatedAt        DateTime  @updatedAt @map("updated_at")
   isActive         Boolean   @default(true) @map("is_active")
 
-  tenant    Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  account   Account?   @relation(fields: [accountId], references: [id], onDelete: SetNull)
-  auditLogs AuditLog[]
+  tenant  Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  account Account? @relation(fields: [accountId], references: [id], onDelete: SetNull)
 
   @@unique([tenantId, protocol])
   @@index([tenantId])
@@ -296,12 +295,16 @@ model AuditLog {
   createdAt      DateTime @default(now()) @map("created_at")
   isActive       Boolean  @default(true) @map("is_active")
 
-  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  actorAccount  Account? @relation(fields: [actorAccountId], references: [id], onDelete: SetNull)
-  entityRequest Request? @relation(fields: [entityId], references: [id], onDelete: SetNull)
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  actorAccount Account? @relation(fields: [actorAccountId], references: [id], onDelete: SetNull)
 
+  // `entityId` is polymorphic: `entity` names the table it points at. It deliberately
+  // has no foreign key — one could only ever match a single table (it used to reference
+  // `requests`, which made auditing an Account fail), and `ON DELETE SET NULL` would
+  // erase the trail of precisely the deletions an audit log exists to record.
   @@index([tenantId])
   @@index([tenantId, entity])
+  @@index([tenantId, entity, entityId])
   @@map("audit_logs")
 }
 

@@ -164,6 +164,14 @@ and the pristine file is archived in the private bucket.
 - Storage (S3) is **fail-closed**: the app boots without credentials and
   `StorageService` throws only when actually used. Uploads use pre-signed PUT + a confirm
   call; the file never passes through the API.
+- **`AuditLog.entityId` is polymorphic** — `entity` names the table — so it carries no
+  foreign key. It used to reference `requests`, which made every audit of an `Account`
+  fail *after* the account had committed. Do not add one back.
+  `AuditLogsService.create` takes an optional transaction client: privilege changes pass
+  it so the operation and its audit entry commit together (`AccountsService`). External
+  side effects (invite email, Redis) stay outside that transaction. `tenantId` and
+  `actorRole` come from the request context, never from the caller, and audit entries are
+  never written or deleted over HTTP — `/audit-logs` is read-only.
 
 ### Observability
 
