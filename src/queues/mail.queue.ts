@@ -30,6 +30,8 @@ export class MailQueue {
     protocol: string;
     rules: string[];
     activity: string;
+    /** Which prefeitura signs the message — see ServiceOrderMailData. */
+    tenantId: string;
   }) {
     return this.queue.add('new-request', data, { attempts: 3 });
   }
@@ -53,6 +55,12 @@ export interface ServiceOrderMailData {
   name: string;
   protocol: string;
   serviceName: string;
+  /**
+   * Which prefeitura is sending. Carried in the payload because the ALS tenant
+   * context does not survive the queue — the worker resolves the logo and the
+   * signature from it, at send time.
+   */
+  tenantId: string;
   activity?: string | null;
   rules?: string[];
   reason?: string | null;

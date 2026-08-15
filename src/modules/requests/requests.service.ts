@@ -78,6 +78,8 @@ export class RequestsService {
         protocol: request.protocol,
         activity: request.activity,
         rules,
+        // The queue crosses the ALS boundary, so the tenant travels in the payload.
+        tenantId: request.tenantId,
       });
     }
 
@@ -143,6 +145,8 @@ export class RequestsService {
         protocol: request.protocol,
         activity: request.activity,
         rules,
+        // The queue crosses the ALS boundary, so the tenant travels in the payload.
+        tenantId: request.tenantId,
       });
     }
 

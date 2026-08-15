@@ -1,19 +1,36 @@
+import { escapeHtml } from './escape-html';
+
 export function buildRequestEmail({
   name,
   protocol,
   activity,
   rules,
   statusUrl,
+  logoUrl,
+  orgName = 'Prefeitura Municipal',
 }: {
   name: string;
   protocol: string;
   activity: string;
   rules: string[];
   statusUrl: string;
+  /** Tenant logo (EmailBrandingService). Omitted when there is none to show. */
+  logoUrl?: string | null;
+  orgName?: string;
 }) {
   const rulesHtml = rules
     .map((rule) => `<li style="margin-bottom:6px;">${rule}</li>`)
     .join('');
+
+  // An <img> with an empty src renders as a broken-image icon; drop the block instead.
+  const logoBlock = logoUrl
+    ? `
+  <tr>
+  <td align="center" style="padding-bottom:20px;">
+  <img src="${logoUrl}" width="120" alt="${escapeHtml(orgName)}" />
+  </td>
+  </tr>`
+    : '';
 
   return `
   <!DOCTYPE html>
@@ -33,15 +50,7 @@ export function buildRequestEmail({
   <table width="520" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:8px;padding:40px;">
 
   <!-- LOGO -->
-  <tr>
-  <td align="center" style="padding-bottom:20px;">
-  <img 
-  src="${process.env.LOGO_URL}"
-  width="120"
-  alt="Prefeitura"
-  />
-  </td>
-  </tr>
+  ${logoBlock}
 
   <!-- TÍTULO -->
   <tr>
@@ -186,7 +195,7 @@ export function buildRequestEmail({
   <tr>
   <td style="padding-top:30px;text-align:center;font-size:12px;color:#777;">
 
-  Prefeitura Municipal • Sistema de Solicitações Urbanas
+  ${escapeHtml(orgName)} • Sistema de Solicitações Urbanas
   <br/><br/>
   Este é um e-mail automático. Não responda esta mensagem.
 

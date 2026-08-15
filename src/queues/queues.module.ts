@@ -1,6 +1,7 @@
 import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { env } from 'src/shared/config/env';
+import { EmailBrandingService } from 'src/shared/emails/email-branding.service';
 import { MapboxService } from 'src/shared/mapbox/mapbox.service';
 import { GeocodeProcessor } from './geocode.processor';
 import { GeocodeQueue } from './geocode.queue';
@@ -32,6 +33,7 @@ import { ReportsQueue } from './reports.queue';
     ReportsQueue,
     ReportsProcessor,
     MapboxService,
+    EmailBrandingService,
   ],
   exports: [MailQueue, GeocodeQueue, ReportsQueue],
 })

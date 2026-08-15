@@ -1,3 +1,5 @@
+import { escapeHtml } from './escape-html';
+
 export type ServiceOrderEmailVariant = 'CREATED' | 'COMPLETED' | 'CANCELLED';
 
 export interface ServiceOrderEmailData {
@@ -6,6 +8,10 @@ export interface ServiceOrderEmailData {
   protocol: string;
   serviceName: string;
   statusUrl: string;
+  /** Tenant logo (EmailBrandingService). Omitted when there is none to show. */
+  logoUrl?: string | null;
+  /** Prefeitura signing the message. */
+  orgName?: string;
   /** Dumpster services only. */
   activity?: string | null;
   /** Usage guidance, shown on opening of a dumpster order. */
@@ -63,11 +69,24 @@ export function buildServiceOrderEmail({
   protocol,
   serviceName,
   statusUrl,
+  logoUrl,
+  orgName = 'Prefeitura Municipal',
   activity,
   rules,
   reason,
 }: ServiceOrderEmailData): string {
   const copy = COPY[variant];
+
+  // No logo configured: drop the block entirely. An <img> with an empty src renders
+  // as a broken-image icon in most clients, which looks worse than no logo at all.
+  const logoBlock = logoUrl
+    ? `
+  <tr>
+  <td align="center" style="padding-bottom:20px;">
+  <img src="${logoUrl}" width="120" alt="${escapeHtml(orgName)}" />
+  </td>
+  </tr>`
+    : '';
 
   const activityRow = activity
     ? `
@@ -136,11 +155,7 @@ export function buildServiceOrderEmail({
 
   <table width="520" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:8px;padding:40px;">
 
-  <tr>
-  <td align="center" style="padding-bottom:20px;">
-  <img src="${process.env.LOGO_URL}" width="120" alt="Prefeitura" />
-  </td>
-  </tr>
+  ${logoBlock}
 
   <tr>
   <td align="center" style="padding-bottom:10px;">
@@ -196,7 +211,7 @@ export function buildServiceOrderEmail({
   <!-- FOOTER -->
   <tr>
   <td style="padding-top:30px;text-align:center;font-size:12px;color:#777;">
-  Prefeitura Municipal • Sistema de Solicitações Urbanas
+  ${escapeHtml(orgName)} • Sistema de Solicitações Urbanas
   <br/><br/>
   Este é um e-mail automático. Não responda esta mensagem.
   </td>

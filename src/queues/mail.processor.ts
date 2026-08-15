@@ -7,6 +7,7 @@ import {
   buildServiceOrderEmail,
   serviceOrderEmailSubject,
 } from 'src/shared/emails/build-service-order-email';
+import { EmailBrandingService } from 'src/shared/emails/email-branding.service';
 import { MetricsService } from 'src/shared/observability/metrics.service';
 import { ServiceOrderMailData } from './mail.queue';
 
@@ -14,7 +15,10 @@ import { ServiceOrderMailData } from './mail.queue';
 export class MailProcessor extends WorkerHost {
   private resend = new Resend(env.resend);
 
-  constructor(private readonly metrics: MetricsService) {
+  constructor(
+    private readonly metrics: MetricsService,
+    private readonly branding: EmailBrandingService,
+  ) {
     super();
   }
 
@@ -84,7 +88,8 @@ export class MailProcessor extends WorkerHost {
       }
 
       if (job.name === 'new-request') {
-        const { to, name, protocol, activity, rules } = job.data;
+        const { to, name, protocol, activity, rules, tenantId } = job.data;
+        const branding = await this.branding.resolve(tenantId);
 
         const html = buildRequestEmail({
           name,
@@ -92,6 +97,8 @@ export class MailProcessor extends WorkerHost {
           activity,
           rules,
           statusUrl: `${env.frontUrl}/consult-protocol`,
+          logoUrl: branding.logoUrl,
+          orgName: branding.orgName,
         });
 
         await this.resend.emails.send({
@@ -109,10 +116,13 @@ export class MailProcessor extends WorkerHost {
           name,
           protocol,
           serviceName,
+          tenantId,
           activity,
           rules,
           reason,
         } = job.data as ServiceOrderMailData;
+
+        const branding = await this.branding.resolve(tenantId);
 
         await this.resend.emails.send({
           from,
@@ -127,6 +137,8 @@ export class MailProcessor extends WorkerHost {
             rules,
             reason,
             statusUrl: `${env.frontUrl}/consult-protocol`,
+            logoUrl: branding.logoUrl,
+            orgName: branding.orgName,
           }),
         });
       }

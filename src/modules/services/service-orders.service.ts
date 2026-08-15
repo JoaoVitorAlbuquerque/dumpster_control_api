@@ -748,6 +748,8 @@ export class ServiceOrdersService {
         name: order.requesterName,
         protocol: order.protocol,
         serviceName,
+        // The queue crosses the ALS boundary, so the tenant travels in the payload.
+        tenantId: this.tenantContext.tenantId,
         activity: order.activity,
         // Usage guidance only makes sense when opening a dumpster order.
         rules:

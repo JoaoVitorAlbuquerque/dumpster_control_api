@@ -55,6 +55,14 @@ class Env {
   @IsOptional()
   emailTo?: string;
 
+  /**
+   * Logo used in transactional emails when the tenant has none of its own.
+   * Per-tenant branding wins — see EmailBrandingService.
+   */
+  @IsString()
+  @IsOptional()
+  logoUrl?: string;
+
   @IsString()
   @IsOptional()
   frontUrl: string = 'http://localhost:5173';
@@ -187,6 +195,7 @@ export const env: Env = plainToInstance(
     mapboxToken: process.env.MAPBOX_TOKEN,
     emailFrom: process.env.EMAIL_FROM,
     emailTo: process.env.EMAIL_TO,
+    logoUrl: process.env.LOGO_URL,
     frontUrl: process.env.FRONT_URL,
     corsOriginsRaw: process.env.CORS_ORIGINS,
     nodeEnv: process.env.NODE_ENV,
