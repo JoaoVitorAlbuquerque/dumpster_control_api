@@ -1,8 +1,9 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 
 import { AuditLogsService } from './audit-logs.service';
+import { ListAuditLogsDto } from './dto/list-audit-logs.dto';
 import { Roles } from 'src/shared/decorators/Roles';
 
 /**
@@ -19,8 +20,11 @@ export class AuditLogsController {
   constructor(private readonly auditLogsService: AuditLogsService) {}
 
   @Get()
-  @ApiOperation({ summary: 'Lista os registros de auditoria do tenant.' })
-  findAll() {
-    return this.auditLogsService.findAll();
+  @ApiOperation({
+    summary:
+      'Lista os registros de auditoria do tenant, do mais recente ao mais antigo.',
+  })
+  findAll(@Query() query: ListAuditLogsDto) {
+    return this.auditLogsService.findAll(query);
   }
 }

@@ -136,7 +136,7 @@ export class MailProcessor extends WorkerHost {
             activity,
             rules,
             reason,
-            statusUrl: `${env.frontUrl}/consult-protocol`,
+            statusUrl: `${env.frontUrl}/portal/protocolo/${protocol}`,
             logoUrl: branding.logoUrl,
             orgName: branding.orgName,
           }),

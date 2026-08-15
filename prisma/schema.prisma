@@ -305,6 +305,9 @@ model AuditLog {
   @@index([tenantId])
   @@index([tenantId, entity])
   @@index([tenantId, entity, entityId])
+  // The listing is always newest-first within a tenant; without this the first page
+  // sorts the whole table.
+  @@index([tenantId, createdAt])
   @@map("audit_logs")
 }
 

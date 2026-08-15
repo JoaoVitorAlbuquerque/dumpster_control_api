@@ -24,4 +24,8 @@ export class AuditLogsRepository {
   findMany(findManyDto: Prisma.AuditLogFindManyArgs) {
     return this.prismaService.client.auditLog.findMany(findManyDto);
   }
+
+  count(countDto: Prisma.AuditLogCountArgs) {
+    return this.prismaService.client.auditLog.count(countDto);
+  }
 }

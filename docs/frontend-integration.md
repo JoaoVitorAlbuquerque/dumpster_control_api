@@ -133,6 +133,25 @@ As rotas são isoladas pelo tenant do JWT. CPF, senha e tokens nunca são devolv
 
 A API repete a validação de papel e status ao salvar a associação.
 
+### 3.2 Auditoria — `GET /audit-logs` (mudou, `@Roles(ADMIN)`)
+
+Somente leitura. `POST /audit-logs` e `DELETE /audit-logs/:id` **foram removidos** — a
+trilha é escrita pela própria API ao executar a operação auditada, e ninguém a edita pelo
+HTTP.
+
+`GET /audit-logs?entity=&entityId=&action=&actorAccountId=&startDate=&endDate=&page=1&limit=20`
+retorna `{ data, totalCount }` (antes devolvia a tabela inteira como array — a tela
+precisa passar a ler `data`). Ordenação fixa: mais recente primeiro.
+
+- `entity` é o tipo do registro (`Account`, `Request`); `action` é o verbo (`CREATE`,
+  `UPDATE`, `SOFT_DELETE`, `CREATE_REQUEST`, `CREATE_PUBLIC_REQUEST`).
+- `entityId` é **polimórfico**: só é único dentro de um `entity`, então envie os dois
+  juntos ao montar o histórico de um registro.
+- `endDate` é **exclusivo** (`createdAt < endDate`), igual ao analytics.
+- Cada item traz `actorAccountId` e `actorRole` (o papel de quem agiu, no momento da
+  ação), `before`/`after` com o estado dos dois lados, além de `ip` e `userAgent`.
+  `actorAccountId` vem `null` em ações do cidadão no portal público.
+
 ---
 
 ## 4. Tenants — onboarding de prefeituras (NOVO, só `SUPER_ADMIN`)

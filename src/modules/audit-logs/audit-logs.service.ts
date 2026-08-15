@@ -1,5 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import { type Prisma } from '@prisma/client';
+
 import { CreateAuditLogDto } from './dto/create-audit-log.dto';
+import { ListAuditLogsDto } from './dto/list-audit-logs.dto';
 import { AuditLogsRepository } from 'src/shared/database/repositories/audit-logs.repositories';
 import { type TenantScopedTransactionClient } from 'src/shared/database/prisma.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
@@ -35,7 +38,33 @@ export class AuditLogsService {
     );
   }
 
-  findAll() {
-    return this.auditLogsRepo.findMany({});
+  async findAll(query: ListAuditLogsDto) {
+    const where: Prisma.AuditLogWhereInput = {
+      ...(query.entity ? { entity: query.entity } : {}),
+      ...(query.entityId ? { entityId: query.entityId } : {}),
+      ...(query.action ? { action: query.action } : {}),
+      ...(query.actorAccountId ? { actorAccountId: query.actorAccountId } : {}),
+      ...(query.startDate || query.endDate
+        ? {
+            createdAt: {
+              ...(query.startDate ? { gte: new Date(query.startDate) } : {}),
+              // Exclusive, so "até 01/02" does not depend on the time of day.
+              ...(query.endDate ? { lt: new Date(query.endDate) } : {}),
+            },
+          }
+        : {}),
+    };
+
+    const [data, totalCount] = await Promise.all([
+      this.auditLogsRepo.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (query.page - 1) * query.limit,
+        take: query.limit,
+      }),
+      this.auditLogsRepo.count({ where }),
+    ]);
+
+    return { data, totalCount };
   }
 }

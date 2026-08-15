@@ -129,6 +129,73 @@ describe('Accounts auditing (integration)', () => {
     expect(sendAccountInviteEmail).not.toHaveBeenCalled();
   });
 
+  describe('listing', () => {
+    it('pages newest-first and filters by entity and actor', async () => {
+      const created = await asAdmin(() =>
+        service.create(adminId, newAccount()),
+      );
+      await asAdmin(() =>
+        service.update(adminId, created.id, { name: 'Novo' }),
+      );
+
+      const firstPage = await asAdmin(() =>
+        auditLogsService.findAll({ entity: 'Account', page: 1, limit: 1 }),
+      );
+
+      // Two entries exist for this account alone, but only one comes back.
+      expect(firstPage.data).toHaveLength(1);
+      expect(firstPage.totalCount).toBeGreaterThanOrEqual(2);
+      expect(firstPage.data[0].action).toBe('UPDATE');
+
+      const secondPage = await asAdmin(() =>
+        auditLogsService.findAll({ entity: 'Account', page: 2, limit: 1 }),
+      );
+      expect(secondPage.data[0].id).not.toBe(firstPage.data[0].id);
+
+      const byEntity = await asAdmin(() =>
+        auditLogsService.findAll({
+          entity: 'Account',
+          entityId: created.id,
+          actorAccountId: adminId,
+          page: 1,
+          limit: 20,
+        }),
+      );
+      expect(byEntity.totalCount).toBe(2);
+    });
+
+    it('excludes the upper bound of the period', async () => {
+      const created = await asAdmin(() =>
+        service.create(adminId, newAccount()),
+      );
+
+      const today = new Date();
+      const tomorrow = new Date(today.getTime() + 86_400_000);
+
+      const inRange = await asAdmin(() =>
+        auditLogsService.findAll({
+          entityId: created.id,
+          startDate: today.toISOString().slice(0, 10),
+          endDate: tomorrow.toISOString().slice(0, 10),
+          page: 1,
+          limit: 20,
+        }),
+      );
+      expect(inRange.totalCount).toBe(1);
+
+      // endDate is exclusive, so a window ending today must not include today.
+      const excluded = await asAdmin(() =>
+        auditLogsService.findAll({
+          entityId: created.id,
+          endDate: today.toISOString().slice(0, 10),
+          page: 1,
+          limit: 20,
+        }),
+      );
+      expect(excluded.totalCount).toBe(0);
+    });
+  });
+
   it('audits an update with both sides of the change', async () => {
     const created = await asAdmin(() => service.create(adminId, newAccount()));
 
