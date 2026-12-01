@@ -21,11 +21,16 @@ import { buildServiceOrdersAbuseExcel } from 'src/shared/reports/build-service-o
 import { ServiceOrderAbuseQueryDto } from './dto/service-order-abuse.dto';
 import { ServiceOrderAnalyticsQueryDto } from './dto/service-order-analytics.dto';
 import {
+  OpenDivergenceDto,
+  ResolveDivergenceDto,
+} from './dto/service-order-divergence.dto';
+import {
   AssignAssetDto,
   AssignServiceOrderDto,
   CreateServiceOrderDto,
   TransitionServiceOrderDto,
 } from './dto/service-order.dto';
+import { ServiceOrderDivergencesService } from './service-order-divergences.service';
 import { ServiceOrdersAbuseService } from './service-orders-abuse.service';
 import { ServiceOrdersAnalyticsService } from './service-orders-analytics.service';
 import { ServiceOrdersService } from './service-orders.service';
@@ -39,6 +44,7 @@ export class ServiceOrdersController {
     private readonly orders: ServiceOrdersService,
     private readonly analytics: ServiceOrdersAnalyticsService,
     private readonly abuse: ServiceOrdersAbuseService,
+    private readonly divergences: ServiceOrderDivergencesService,
   ) {}
 
   @ApiOperation({ summary: 'Abre uma ordem de serviço.' })
@@ -173,6 +179,8 @@ export class ServiceOrdersController {
 
   @ApiOperation({
     summary: 'Executa uma transição de status validada pelo workflow.',
+    description:
+      'Retorna 409 quando há divergência aberta. Transições para categoria CANCELLED passam mesmo assim, e encerram as divergências abertas.',
   })
   @Patch(':id/transition')
   transition(
@@ -181,5 +189,37 @@ export class ServiceOrdersController {
     @ActiveUserId() userId: string,
   ) {
     return this.orders.transition(id, dto, userId);
+  }
+
+  @ApiOperation({
+    summary: 'Lista as divergências da OS, com a duração de cada uma.',
+  })
+  @Get(':id/divergences')
+  findDivergences(@Param('id', ParseUUIDPipe) id: string) {
+    return this.divergences.findForOrder(id);
+  }
+
+  @ApiOperation({
+    summary:
+      'Sinaliza uma divergência, bloqueando a OS até que seja resolvida.',
+  })
+  @Post(':id/divergences')
+  openDivergence(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: OpenDivergenceDto,
+    @ActiveUserId() userId: string,
+  ) {
+    return this.divergences.open(id, dto, userId);
+  }
+
+  @ApiOperation({ summary: 'Resolve a divergência e destrava a OS.' })
+  @Patch(':id/divergences/:divergenceId/resolve')
+  resolveDivergence(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('divergenceId', ParseUUIDPipe) divergenceId: string,
+    @Body() dto: ResolveDivergenceDto,
+    @ActiveUserId() userId: string,
+  ) {
+    return this.divergences.resolve(id, divergenceId, dto, userId);
   }
 }

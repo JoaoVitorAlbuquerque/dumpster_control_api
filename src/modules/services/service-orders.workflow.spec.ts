@@ -17,6 +17,7 @@ import { DomainEventBus } from 'src/shared/events/event-bus.service';
 import { ExternalEventPublisher } from 'src/shared/events/external-event-publisher';
 import { AppLogger } from 'src/shared/observability/app-logger.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
+import { ServiceOrderDivergencesService } from './service-order-divergences.service';
 import { ServiceOrdersAbuseService } from './service-orders-abuse.service';
 import { ServiceOrdersAnalyticsService } from './service-orders-analytics.service';
 import { ServiceOrdersService } from './service-orders.service';
@@ -796,6 +797,168 @@ describe('Service orders workflow (integration)', () => {
 
         const eligible = await services.listAvailableAssets(service.id);
         expect(eligible.map((a) => a.id)).toContain(asset.id);
+      });
+    });
+  });
+
+  describe('divergences and step timing', () => {
+    const divergences = new ServiceOrderDivergencesService(prisma, ctx);
+
+    /** An order sitting in 'Triagem', which is where a blocker usually appears. */
+    const orderInTriagem = async () => {
+      const workflowId = await workflows.ensureDefaultWorkflowId();
+      const workflow = await workflows.findOne(workflowId);
+      const byName = (n: string) => workflow.states.find((s) => s.name === n)!;
+
+      const service = await services.create({
+        code: `svc-${randomUUID().slice(0, 8)}`,
+        name: 'Com divergência',
+      });
+      const order = await orders.create({
+        serviceId: service.id,
+        requesterName: 'Fulano',
+      });
+      await orders.transition(order.id, { toStateId: byName('Triagem').id });
+
+      return { order, byName };
+    };
+
+    it('blocks the transition while a divergence is open, naming the reason', async () => {
+      await run(async () => {
+        const { order, byName } = await orderInTriagem();
+
+        await divergences.open(order.id, {
+          reason: 'Endereço não localizado.',
+        });
+
+        // 409, and the message says what unblocks it.
+        await expect(
+          orders.transition(order.id, { toStateId: byName('Aprovação').id }),
+        ).rejects.toMatchObject({
+          status: 409,
+          message: expect.stringContaining('Endereço não localizado.'),
+        });
+
+        const [open] = await divergences.findForOrder(order.id);
+        expect(open.isOpen).toBe(true);
+        expect(open.durationHours).toBeGreaterThanOrEqual(0);
+
+        await divergences.resolve(order.id, open.id, {
+          resolution: 'Endereço corrigido.',
+        });
+
+        // Unblocked.
+        const moved = await orders.transition(order.id, {
+          toStateId: byName('Aprovação').id,
+        });
+        expect(moved.currentState?.name).toBe('Aprovação');
+      });
+    });
+
+    it('reports elapsed and blocked hours per step without discounting', async () => {
+      await run(async () => {
+        const { order } = await orderInTriagem();
+        const opened = await divergences.open(order.id, { reason: 'Pendente' });
+        await divergences.resolve(order.id, opened.id, {});
+
+        const detail = await orders.findOne(order.id);
+
+        expect(detail.timing.steps.map((s) => s.stateName)).toEqual([
+          'Solicitação',
+          'Triagem',
+        ]);
+        expect(detail.timing.isFinished).toBe(false);
+        // Everything happens within milliseconds here; what matters is that the shape
+        // is present and the blocked time is attributed to the step it happened in.
+        expect(detail.timing.steps[1].isCurrent).toBe(true);
+        expect(detail.timing.steps[1].blockedHours).toBeGreaterThanOrEqual(0);
+        expect(detail.timing.steps[0].blockedHours).toBe(0);
+        expect(detail.timing.totalHours).toBeGreaterThanOrEqual(0);
+      });
+    });
+
+    it('lets a blocked order be cancelled and closes the divergence with it', async () => {
+      await run(async () => {
+        const { order, byName } = await orderInTriagem();
+        await divergences.open(order.id, { reason: 'Pedido duplicado.' });
+
+        // An unsolvable divergence must not trap the order forever.
+        const cancelled = await orders.transition(order.id, {
+          toStateId: byName('Cancelado').id,
+          note: 'Duplicidade confirmada.',
+        });
+
+        expect(cancelled.currentState?.name).toBe('Cancelado');
+        expect(cancelled.divergences.every((d) => !d.isOpen)).toBe(true);
+        // A final state has no duration of its own.
+        expect(cancelled.timing.isFinished).toBe(true);
+        expect(
+          cancelled.timing.steps[cancelled.timing.steps.length - 1]
+            .elapsedHours,
+        ).toBeNull();
+      });
+    });
+
+    it('refuses a second resolution and a divergence on a closed order', async () => {
+      await run(async () => {
+        const { order, byName } = await orderInTriagem();
+        const opened = await divergences.open(order.id, { reason: 'Pendente' });
+        await divergences.resolve(order.id, opened.id, {});
+
+        // Resolving twice would rewrite a duration that was already reported.
+        await expect(
+          divergences.resolve(order.id, opened.id, {}),
+        ).rejects.toBeInstanceOf(ConflictException);
+
+        await orders.transition(order.id, {
+          toStateId: byName('Cancelado').id,
+          note: 'Encerrada.',
+        });
+
+        await expect(
+          divergences.open(order.id, { reason: 'Tarde demais' }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      });
+    });
+
+    it('does not leak divergences across tenants', async () => {
+      const { order } = await run(async () => {
+        const created = await orderInTriagem();
+        await divergences.open(created.order.id, { reason: 'Segredo' });
+        return created;
+      });
+
+      const other = await prisma.tenant.create({
+        data: { slug: `wf-other-${randomUUID()}`, name: 'Outro' },
+      });
+
+      try {
+        // The model is in SCOPED_MODELS, so a direct query under another tenant sees
+        // nothing — not even by the order id.
+        const leaked = await ctx.run(
+          { tenantId: other.id, role: Role.ADMIN },
+          async () =>
+            prisma.client.serviceOrderDivergence.findMany({
+              where: { serviceOrderId: order.id },
+            }),
+        );
+
+        expect(leaked).toEqual([]);
+      } finally {
+        await prisma.tenant.delete({ where: { id: other.id } });
+      }
+    });
+
+    it('flags the blocked order in the listing', async () => {
+      await run(async () => {
+        const { order } = await orderInTriagem();
+        await divergences.open(order.id, { reason: 'Trava' });
+
+        const { data } = await orders.findAll({ page: 1, limit: 100 });
+        const listed = data.find((o) => o.id === order.id)!;
+
+        expect(listed.hasOpenDivergence).toBe(true);
+        expect(data.some((o) => o.hasOpenDivergence === false)).toBe(true);
       });
     });
   });

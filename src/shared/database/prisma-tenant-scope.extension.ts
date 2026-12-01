@@ -27,6 +27,7 @@ const SCOPED_MODELS = new Set([
   'Service',
   'ServiceOrder',
   'ServiceOrderEvent',
+  'ServiceOrderDivergence',
 ]);
 
 /** Operations whose `where` clause is filtered by tenant. */

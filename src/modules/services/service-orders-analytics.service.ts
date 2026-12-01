@@ -3,6 +3,7 @@ import { Prisma, WorkflowStateCategory } from '@prisma/client';
 
 import { PrismaService } from 'src/shared/database/prisma.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
+import { round } from 'src/shared/utils/round';
 import {
   AnalyticsBucket,
   ServiceOrderAnalyticsQueryDto,
@@ -538,13 +539,4 @@ function dateRange(column: Prisma.Sql, start?: Date, end?: Date): Prisma.Sql {
     ${start ? Prisma.sql`AND ${column} >= ${start}` : Prisma.empty}
     ${end ? Prisma.sql`AND ${column} < ${end}` : Prisma.empty}
   `;
-}
-
-function round(value: number | null | undefined, decimals: number) {
-  if (value == null || Number.isNaN(value)) {
-    return null;
-  }
-
-  const factor = 10 ** decimals;
-  return Math.round(value * factor) / factor;
 }

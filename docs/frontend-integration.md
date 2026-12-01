@@ -915,7 +915,87 @@ campo "motivo" obrigatório.
 O envio é assíncrono (fila `mail`) e **best-effort**: uma falha no e-mail nunca desfaz a
 criação nem a transição.
 
-### 8.6 Analytics para o dashboard — `GET /service-orders/analytics`
+### 8.6 Tempo por etapa e divergências (NOVO)
+
+Duas coisas novas na tela de detalhe da OS: **quanto tempo a OS ficou em cada etapa** e a
+**divergência**, um bloqueio explícito que impede a transição até ser resolvido.
+
+#### O que renderizar
+
+`GET /service-orders/:id` passou a devolver um objeto `timing`. Nada precisa ser calculado
+no cliente:
+
+```jsonc
+{
+  "timing": {
+    "steps": [
+      { "stateId": "…", "stateName": "Início",      "category": "OPEN",
+        "enteredAt": "2026-08-16T09:00:00.000Z", "leftAt": "2026-08-16T11:00:00.000Z",
+        "elapsedHours": 2,    "blockedHours": 0, "isCurrent": false },
+      { "stateId": "…", "stateName": "Trabalhando", "category": "IN_PROGRESS",
+        "enteredAt": "2026-08-16T11:00:00.000Z", "leftAt": null,
+        "elapsedHours": 10.5, "blockedHours": 6, "isCurrent": true },
+      { "stateId": "…", "stateName": "Finalizado",  "category": "DONE",
+        "elapsedHours": null, "blockedHours": 0, "isCurrent": true }
+    ],
+    "totalHours": 12.5,
+    "totalBlockedHours": 6,
+    "isFinished": false
+  }
+}
+```
+
+1. **Na timeline**, ao lado de cada status: `Tempo: {elapsedHours} horas`, lendo
+   `timing.steps[]`. Quando `blockedHours > 0`, vale mostrar junto —
+   `Tempo: 10,5 horas (6h em divergência)`.
+2. **No cabeçalho**, junto de e-mail/CPF: `Tempo total: {timing.totalHours} horas`.
+
+⚠️ **`elapsedHours` vem `null` na etapa final** (`Finalizado`/`Cancelado`). Não é zero: a
+OS fica parada nesse estado para sempre, então a duração não se aplica — **não renderize
+"Tempo: 0 horas"**, esconda a linha. É por isso também que `totalHours` para de contar
+quando a OS chega ao estado final; enquanto ela está aberta, o total cresce até *agora*
+(use `timing.isFinished` para decidir se mostra "em andamento").
+
+Outros contratos:
+
+- **Horas corridas**, relógio de parede — sem descontar noite, fim de semana ou feriado.
+  Uma OS aberta na sexta e fechada na segunda marca ~72h.
+- **`blockedHours` NÃO é descontado de `elapsedHours`.** A etapa mostra o tempo real; o
+  bloqueio aparece ao lado. Somar os dois seria contar duas vezes.
+- Os tempos são **derivados do histórico**, então OS antigas, anteriores a esta versão,
+  já aparecem com os tempos preenchidos.
+- `steps[].stateName` pode vir `null` se o estado foi removido do workflow depois. Trate.
+
+#### Divergências
+
+Enquanto houver **uma ou mais** divergências abertas, `PATCH /:id/transition` devolve
+**`409`** com a mensagem listando os motivos. Trate esse código na tela de mudança de
+status: mostre os motivos e o botão "Resolver divergência".
+
+⚠️ **Cancelar é a exceção**: uma transição para categoria `CANCELLED` passa mesmo com
+divergência aberta (senão uma pendência sem solução prenderia a OS para sempre) e
+**encerra automaticamente** as divergências abertas.
+
+| Método | Rota | Efeito |
+| --- | --- | --- |
+| GET | `/service-orders/:id/divergences` | lista, com `durationHours` de cada uma |
+| POST | `/service-orders/:id/divergences` | `{ reason }` — bloqueia a OS |
+| PATCH | `/service-orders/:id/divergences/:divergenceId/resolve` | `{ resolution? }` — destrava |
+
+`@Roles(ADMIN, OPERATOR)`, como o resto de `/service-orders`.
+
+Cada item traz `isOpen`, `durationHours` (**a duração até a resolução**, ou até agora se
+ainda aberta), `reason`, `resolution`, `openedBy`/`resolvedBy` (`{ id, name }`), `state`
+(a etapa em que foi aberta) e as datas. `POST` devolve `400` se a OS já estiver encerrada;
+resolver duas vezes devolve `409`.
+
+Na **listagem** (`GET /service-orders`), cada item ganhou `hasOpenDivergence: boolean` —
+use para um badge de "travada". Os tempos por etapa não vêm na listagem, só no detalhe.
+
+O **portal do cidadão não expõe nada disso**: `GET /public/service-orders/:protocol`
+continua igual, sem tempos e sem divergências.
+
+### 8.7 Analytics para o dashboard — `GET /service-orders/analytics`
 
 Equivalente ao `/requests/analytics`, porém para OS. **Uma única chamada** devolve o
 dashboard inteiro; monte a tela em cima do payload, sem agregar nada no cliente.
@@ -999,7 +1079,7 @@ drill-down permanece coerente entre os cards, os gráficos e o backlog:
 - **`geo`** → qualidade dos dados do mapa. `pending`/`failed` explicam por que uma OS não
   aparece como pino; `outsideCity` sinaliza endereço fora do município.
 
-### 8.7 Relatório de abuso/reincidência — `GET /service-orders/abuse`
+### 8.8 Relatório de abuso/reincidência — `GET /service-orders/abuse`
 
 Equivalente ao `/requests/abuse`, porém para OS e com mais dimensões. Aponta quem abre
 ordens muito acima do normal — por **CPF**, **endereço**, **telefone** e **e-mail**.

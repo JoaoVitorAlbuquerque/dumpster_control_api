@@ -3,6 +3,7 @@ import { Activity, Prisma, WorkflowStateCategory } from '@prisma/client';
 import { startOfYear } from 'date-fns';
 
 import { PrismaService } from 'src/shared/database/prisma.service';
+import { round } from 'src/shared/utils/round';
 import { ServiceOrderAbuseQueryDto } from './dto/service-order-abuse.dto';
 import { resolveServiceIds } from './service-order-filters';
 
@@ -436,9 +437,4 @@ function maxWithinWindow(timestamps: number[], windowMs: number): number {
   }
 
   return best;
-}
-
-function round(value: number, decimals: number) {
-  const factor = 10 ** decimals;
-  return Math.round(value * factor) / factor;
 }

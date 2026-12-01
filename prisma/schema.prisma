@@ -141,6 +141,8 @@ enum ServiceOrderEventType {
   RATED
   ASSET_ASSIGNED
   ASSET_RELEASED
+  DIVERGENCE_OPENED
+  DIVERGENCE_RESOLVED
 }
 
 model Tenant {
@@ -185,12 +187,14 @@ model Account {
   updatedAt             DateTime  @updatedAt @map("updated_at")
   isActive              Boolean   @default(true) @map("is_active")
 
-  tenant                Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  tenant                Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   refreshTokens         RefreshToken[]
   requests              Request[]
   auditLogs             AuditLog[]
   assetsResponsible     Asset[]
   serviceOrdersAssigned ServiceOrder[]
+  divergencesOpened     ServiceOrderDivergence[] @relation("DivergenceOpenedBy")
+  divergencesResolved   ServiceOrderDivergence[] @relation("DivergenceResolvedBy")
 
   @@unique([tenantId, email])
   @@unique([tenantId, cpf])
@@ -603,7 +607,8 @@ model WorkflowState {
   category   WorkflowStateCategory @default(OPEN)
   createdAt  DateTime              @default(now()) @map("created_at")
 
-  workflow ServiceWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  workflow    ServiceWorkflow          @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  divergences ServiceOrderDivergence[]
 
   @@unique([workflowId, name])
   @@index([tenantId])
@@ -705,12 +710,13 @@ model ServiceOrder {
   createdAt          DateTime       @default(now()) @map("created_at")
   updatedAt          DateTime       @updatedAt @map("updated_at")
 
-  tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  service    Service             @relation(fields: [serviceId], references: [id], onDelete: Restrict)
-  workflow   ServiceWorkflow     @relation(fields: [workflowId], references: [id], onDelete: Restrict)
-  assignedTo Account?            @relation(fields: [assignedToId], references: [id], onDelete: SetNull)
-  asset      Asset?              @relation(fields: [assetId], references: [id], onDelete: SetNull)
-  events     ServiceOrderEvent[]
+  tenant      Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  service     Service                  @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  workflow    ServiceWorkflow          @relation(fields: [workflowId], references: [id], onDelete: Restrict)
+  assignedTo  Account?                 @relation(fields: [assignedToId], references: [id], onDelete: SetNull)
+  asset       Asset?                   @relation(fields: [assetId], references: [id], onDelete: SetNull)
+  events      ServiceOrderEvent[]
+  divergences ServiceOrderDivergence[]
 
   @@unique([tenantId, protocol])
   @@index([tenantId])
@@ -735,4 +741,35 @@ model ServiceOrderEvent {
 
   @@index([tenantId, serviceOrderId])
   @@map("service_order_events")
+}
+
+/// An explicit blocker raised by the crew: while one is open the order cannot move to
+/// the next state. Its own duration is measured too, and the time it overlaps with a
+/// step is reported as that step's blocked hours.
+model ServiceOrderDivergence {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  serviceOrderId String    @map("service_order_id") @db.Uuid
+  /// State the order was sitting in when it was raised. This is what makes blocked
+  /// hours attributable to the right step.
+  stateId        String    @map("state_id") @db.Uuid
+  reason         String
+  resolution     String?
+  openedById     String?   @map("opened_by_id") @db.Uuid
+  resolvedById   String?   @map("resolved_by_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at")
+  /// Null means open. There is deliberately no parallel `status` column: it could only
+  /// ever disagree with this one. Several open divergences on the same order are
+  /// allowed — two distinct blockers are a real case, and "any open one blocks" reads
+  /// the same for one or for many.
+  resolvedAt     DateTime? @map("resolved_at")
+
+  serviceOrder ServiceOrder  @relation(fields: [serviceOrderId], references: [id], onDelete: Cascade)
+  state        WorkflowState @relation(fields: [stateId], references: [id], onDelete: Restrict)
+  openedBy     Account?      @relation("DivergenceOpenedBy", fields: [openedById], references: [id], onDelete: SetNull)
+  resolvedBy   Account?      @relation("DivergenceResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, serviceOrderId])
+  @@index([tenantId, resolvedAt])
+  @@map("service_order_divergences")
 }

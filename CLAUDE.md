@@ -22,6 +22,7 @@ yarn lint                      # eslint --fix
 yarn test                      # jest (all suites)
 yarn test path/to/file.spec.ts # single file
 yarn test -t "partial name"    # single test by name
+yarn test:e2e                  # test/*.e2e-spec.ts (separate jest config; unit specs live beside source in src/)
 ```
 
 Prisma:
@@ -46,6 +47,11 @@ one-shot service first).
   up.
 - After changing the schema, run `generate` before `build` or TS will error on the stale
   client types.
+- **`generated/prisma/` is a stale leftover, not the client in use.** The generator's
+  `output` is commented out, so the client lives in `node_modules/@prisma/client`; nothing
+  imports `generated/`. Don't edit it or import from it.
+- `README.md` is the untouched Nest starter boilerplate — this file and `docs/` are the real
+  documentation (`docs/adr/` holds architecture decisions, e.g. the AWS CDK choice).
 
 ### Writing migrations
 
@@ -143,6 +149,19 @@ and the pristine file is archived in the private bucket.
   `allowedRoles`). Logic that keys off "status" should key off the state's **category**
   (`OPEN | IN_PROGRESS | DONE | CANCELLED`), which is what the map and asset-release rules
   do. A default workflow is auto-seeded per tenant on first service creation.
+- **Step durations are derived, never stored.** `ServiceOrderEvent` already records every
+  transition, so the event log *is* the timeline; `buildOrderTiming`
+  (`services/service-order-timeline.ts`) turns it into per-step hours. A `durationHours`
+  column would be a second source of truth and would need a backfill — this way orders
+  created before the feature already have their times. It is a pure function on purpose:
+  only `CREATED`/`TRANSITION` open a step (other event types carry no state), a final
+  state reports `elapsedHours: null` rather than `0`, and divergence time is reported
+  beside the step, never subtracted from it.
+- **An open `ServiceOrderDivergence` blocks transitions with a 409** — except into a
+  `CANCELLED` state, which passes and auto-resolves the open ones. Without that exception
+  an unsolvable divergence would trap the order forever, and a divergence left open on a
+  dead order would accrue blocked hours indefinitely. `resolvedAt IS NULL` is the only
+  definition of "open"; there is deliberately no parallel `status` column.
 - **Assets are locked to one order at a time.** Assignment uses a conditional
   `updateMany({ where: { status: 'AVAILABLE' } })` as a compare-and-swap and 409s on
   contention. Reaching a final state releases the asset but keeps `assetId` on the order
@@ -192,6 +211,9 @@ seam for EventBridge and is currently a no-op. Publishing events must never thro
 - `tsconfig` is deliberately permissive (`strictNullChecks: false`, `noImplicitAny: false`).
   **Do not enable `esModuleInterop`** — it breaks the `import * as` usage of pdfkit/exceljs.
   Related: `helmet` needs a default import, `compression` needs `import * as`.
+- The global `ValidationPipe` runs with `whitelist` + `transform` + implicit conversion:
+  a DTO property without a `class-validator` decorator is silently stripped from the body,
+  so every new field needs one.
 - Soft deletes (`deletedAt` / `isActive`) are the norm; queries filter them explicitly.
 - Comments explain *why*, not *what*. Match the surrounding density.
 

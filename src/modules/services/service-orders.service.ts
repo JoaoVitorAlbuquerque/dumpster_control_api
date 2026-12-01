@@ -32,6 +32,10 @@ import {
   TransitionServiceOrderDto,
 } from './dto/service-order.dto';
 import { requiresActivity } from './requires-activity';
+import {
+  buildOrderTiming,
+  divergenceDurationHours,
+} from './service-order-timeline';
 
 /** Asset summary embedded in order payloads (enough to render a chip/row). */
 const ASSET_SELECT = {
@@ -185,6 +189,9 @@ export class ServiceOrdersService {
           service: { select: { id: true, name: true } },
           assignedTo: { select: { id: true, name: true } },
           asset: ASSET_SELECT,
+          // Enough for the list to flag a stuck order. The per-step timing needs every
+          // event of every order, which belongs to the detail screen, not to a page of 20.
+          _count: { select: { divergences: { where: { resolvedAt: null } } } },
         },
         skip: (filters.page - 1) * filters.limit,
         take: filters.limit,
@@ -195,9 +202,10 @@ export class ServiceOrdersService {
 
     const stateMap = await this.getStatesMap(orders.map((o) => o.workflowId));
 
-    const data = orders.map((o) => ({
+    const data = orders.map(({ _count, ...o }) => ({
       ...o,
       currentState: stateMap.get(o.currentStateId) ?? null,
+      hasOpenDivergence: _count.divergences > 0,
     }));
 
     return { data, totalCount };
@@ -211,6 +219,13 @@ export class ServiceOrdersService {
         assignedTo: { select: { id: true, name: true } },
         asset: ASSET_SELECT,
         events: { orderBy: { createdAt: 'asc' } },
+        divergences: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            openedBy: { select: { id: true, name: true } },
+            resolvedBy: { select: { id: true, name: true } },
+          },
+        },
       },
     });
 
@@ -223,6 +238,18 @@ export class ServiceOrdersService {
     return {
       ...order,
       currentState: stateMap.get(order.currentStateId) ?? null,
+      // Derived from the events already loaded above — no extra query.
+      timing: buildOrderTiming({
+        events: order.events,
+        divergences: order.divergences,
+        states: stateMap,
+      }),
+      divergences: order.divergences.map((d) => ({
+        ...d,
+        isOpen: d.resolvedAt === null,
+        durationHours: divergenceDurationHours(d),
+        state: stateMap.get(d.stateId) ?? null,
+      })),
       events: order.events.map((e) => ({
         ...e,
         fromState: e.fromStateId ? (stateMap.get(e.fromStateId) ?? null) : null,
@@ -455,6 +482,28 @@ export class ServiceOrdersService {
 
     const service = await this.loadActiveService(order.serviceId);
 
+    const blocking = await this.prisma.client.serviceOrderDivergence.findMany({
+      where: { serviceOrderId: id, resolvedAt: null },
+      select: { id: true, reason: true },
+    });
+
+    // Cancelling is deliberately exempt: a divergence with no solution (address does not
+    // exist, duplicate request) would otherwise trap the order forever.
+    const isCancelling = toState?.category === WorkflowStateCategory.CANCELLED;
+
+    if (blocking.length > 0 && !isCancelling) {
+      // 409, like the asset lock: the request is well formed, the resource state is what
+      // refuses it. The reasons are named because a 409 that does not say what unblocks
+      // it is a useless 409.
+      throw new ConflictException(
+        `This service order is blocked by ${blocking.length} open divergence(s): ${blocking
+          .map((d) => d.reason)
+          .join(
+            ' | ',
+          )}. Resolve them before moving forward, or cancel the order.`,
+      );
+    }
+
     // Services that consume an asset cannot start being executed without one.
     if (
       toState?.category === WorkflowStateCategory.IN_PROGRESS &&
@@ -491,6 +540,19 @@ export class ServiceOrdersService {
 
     if (reachedFinalState && order.assetId) {
       await this.releaseAssetRow(order.assetId, id, userId);
+    }
+
+    // A divergence left open on a cancelled order would keep accruing blocked hours
+    // against an order nobody will ever touch again.
+    if (isCancelling && blocking.length > 0) {
+      await this.prisma.client.serviceOrderDivergence.updateMany({
+        where: { serviceOrderId: id, resolvedAt: null },
+        data: {
+          resolvedAt: new Date(),
+          resolvedById: userId ?? null,
+          resolution: 'Encerrada automaticamente: OS cancelada.',
+        },
+      });
     }
 
     await this.recordEvent(
