@@ -50,6 +50,10 @@ one-shot service first).
 - **`generated/prisma/` is a stale leftover, not the client in use.** The generator's
   `output` is commented out, so the client lives in `node_modules/@prisma/client`; nothing
   imports `generated/`. Don't edit it or import from it.
+- **`tsconfig.build.json` must keep `"include": ["src/**/*"]`.** Any `.ts` at the repo root
+  (e.g. `prisma.config.ts`) otherwise becomes part of the build, TS infers the project root
+  as `rootDir`, and the entrypoint moves to `dist/src/main.js` — `node dist/main` (the
+  Docker `CMD`, `start:prod`) then dies with `Cannot find module '/app/dist/main'`.
 - `README.md` is the untouched Nest starter boilerplate — this file and `docs/` are the real
   documentation (`docs/adr/` holds architecture decisions, e.g. the AWS CDK choice).
 
