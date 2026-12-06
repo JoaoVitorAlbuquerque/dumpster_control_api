@@ -63,9 +63,14 @@ export class GeocodeProcessor extends WorkerHost {
     });
 
     const config = (tenant?.config ?? {}) as Record<string, any>;
-    const geo = await this.mapbox.geocode(address, config.cityName);
     // Cached per tenant: this runs once per geocoded address.
     const polygons = await this.cityGeo.getTenantPolygons(tenantId);
+    const geo = await this.mapbox.geocode(address, {
+      city: config.cityName,
+      state: config.state,
+      proximity: CityGeoService.centerOf(polygons),
+      isInsideCity: (lng, lat) => this.cityGeo.isInsideCity(lng, lat, polygons),
+    });
 
     return {
       geo,

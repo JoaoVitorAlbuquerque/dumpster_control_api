@@ -217,8 +217,19 @@ export const env: Env = plainToInstance(
   { exposeUnsetFields: false },
 );
 
-const errors = validateSync(env, { skipMissingProperties: false });
+// `target`/`value` are hidden on purpose: the default error dumps the whole config
+// (JWT secrets, API keys, Redis password) into the deploy logs.
+const errors = validateSync(env, {
+  skipMissingProperties: false,
+  validationError: { target: false, value: false },
+});
 
 if (errors.length > 0) {
-  throw new Error(JSON.stringify(errors, null, 2));
+  const details = errors
+    .map(
+      (e) => `${e.property}: ${Object.values(e.constraints ?? {}).join('; ')}`,
+    )
+    .join('\n');
+
+  throw new Error(`Invalid environment configuration:\n${details}`);
 }

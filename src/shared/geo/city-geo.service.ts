@@ -72,6 +72,36 @@ export class CityGeoService {
     return polygons;
   }
 
+  /**
+   * Centre of the boundary's bounding box as [lng, lat], or `null` without a boundary.
+   * Used only to bias the geocoder, so the box centre is precise enough.
+   */
+  static centerOf(polygons?: any[]): [number, number] | null {
+    if (!polygons || polygons.length === 0) return null;
+
+    let minLng = Infinity;
+    let minLat = Infinity;
+    let maxLng = -Infinity;
+    let maxLat = -Infinity;
+
+    const visit = (node: any) => {
+      if (typeof node?.[0] === 'number') {
+        minLng = Math.min(minLng, node[0]);
+        maxLng = Math.max(maxLng, node[0]);
+        minLat = Math.min(minLat, node[1]);
+        maxLat = Math.max(maxLat, node[1]);
+      } else if (Array.isArray(node)) {
+        node.forEach(visit);
+      }
+    };
+
+    polygons.forEach((poly) => visit(poly?.geometry?.coordinates));
+
+    return Number.isFinite(minLng)
+      ? [(minLng + maxLng) / 2, (minLat + maxLat) / 2]
+      : null;
+  }
+
   /** Drops the cached boundary so the next job picks up a fresh one. */
   invalidate(tenantId: string): void {
     this.cache.delete(tenantId);
