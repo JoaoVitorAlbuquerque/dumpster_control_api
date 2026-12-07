@@ -31,11 +31,20 @@ import {
   RateServiceOrderDto,
   TransitionServiceOrderDto,
 } from './dto/service-order.dto';
+import { buildServiceOrdersPdf } from 'src/shared/reports/build-service-orders-pdf';
+import { endOfDay, startOfDay } from 'src/shared/utils/day-bounds';
 import { requiresActivity } from './requires-activity';
 import {
   buildOrderTiming,
   divergenceDurationHours,
 } from './service-order-timeline';
+import {
+  fetchServiceOrderPdfRows,
+  getOrganizationName,
+  selectionWhere,
+  TodayPdfFilters,
+  todayWhere,
+} from './service-orders-pdf.query';
 
 /** Asset summary embedded in order payloads (enough to render a chip/row). */
 const ASSET_SELECT = {
@@ -45,7 +54,11 @@ const ASSET_SELECT = {
 export interface ServiceOrderFilters {
   serviceId?: string;
   stateId?: string;
+  /** A UUID, or the literal `null` for orders without an operator. */
   assignedToId?: string;
+  /** `createdAt` range; a bare `YYYY-MM-DD` covers the whole day (Brazil time). */
+  startDate?: string;
+  endDate?: string;
   page: number;
   limit: number;
 }
@@ -175,11 +188,26 @@ export class ServiceOrdersService {
   }
 
   async findAll(filters: ServiceOrderFilters) {
-    const where: any = {
+    const where: Prisma.ServiceOrderWhereInput = {
       isActive: true,
       ...(filters.serviceId ? { serviceId: filters.serviceId } : {}),
-      ...(filters.assignedToId ? { assignedToId: filters.assignedToId } : {}),
+      ...(filters.assignedToId
+        ? {
+            assignedToId:
+              filters.assignedToId === 'null' ? null : filters.assignedToId,
+          }
+        : {}),
       ...(filters.stateId ? { currentStateId: filters.stateId } : {}),
+      ...(filters.startDate || filters.endDate
+        ? {
+            createdAt: {
+              ...(filters.startDate
+                ? { gte: startOfDay(filters.startDate) }
+                : {}),
+              ...(filters.endDate ? { lte: endOfDay(filters.endDate) } : {}),
+            },
+          }
+        : {}),
     };
 
     const [orders, totalCount] = await Promise.all([
@@ -209,6 +237,44 @@ export class ServiceOrdersService {
     }));
 
     return { data, totalCount };
+  }
+
+  /** PDF of an explicit selection (ids already parsed by `parseIdList`). */
+  async buildSelectedPdf(ids: string[]) {
+    if (ids.length === 0) {
+      throw new BadRequestException(
+        'Selecione ao menos uma ordem de serviço para exportar.',
+      );
+    }
+
+    const rows = await fetchServiceOrderPdfRows(
+      this.prisma,
+      selectionWhere(ids),
+    );
+
+    return buildServiceOrdersPdf(rows, {
+      organization: await getOrganizationName(
+        this.prisma,
+        this.tenantContext.tenantId,
+      ),
+      subtitle: 'Relatório de Ordens de Serviço - Selecionadas',
+    });
+  }
+
+  /** PDF of the orders opened today, optionally narrowed to a selection. */
+  async buildTodayPdf(filters: TodayPdfFilters) {
+    const rows = await fetchServiceOrderPdfRows(
+      this.prisma,
+      todayWhere(filters),
+    );
+
+    return buildServiceOrdersPdf(rows, {
+      organization: await getOrganizationName(
+        this.prisma,
+        this.tenantContext.tenantId,
+      ),
+      subtitle: 'Relatório de Ordens de Serviço - Pedidos do dia',
+    });
   }
 
   async findOne(id: string) {

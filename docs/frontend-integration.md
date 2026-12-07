@@ -54,7 +54,7 @@ Headers liberados: `Content-Type, Authorization, x-tenant, x-correlation-id`.
 | **Priority**              | `LOW`, `HIGH`                                                                   |
 | **Status** (solicitações) | `REQUESTED`, `UNDER_REVIEW`, `APPROVED`, `DELIVERED`, `COMPLETED`, `CANCELLED`  |
 | **Activity**              | `CLEANING`, `TREE`, `CONSTRUCTION`, `GROUND`                                    |
-| **ReportType**            | `REQUESTS_EXCEL`, `APPROVED_PDF`                                                |
+| **ReportType**            | `REQUESTS_EXCEL`, `APPROVED_PDF`, `SERVICE_ORDERS_PDF`                          |
 | **ReportStatus**          | `PENDING`, `PROCESSING`, `DONE`, `FAILED`                                       |
 | **AssetKind**             | `DUMPSTER`, `VEHICLE`, `MACHINE`, `EQUIPMENT`                                   |
 | **AssetStatus**           | `AVAILABLE`, `IN_USE`, `MAINTENANCE`, `INACTIVE`                                |
@@ -517,6 +517,9 @@ Substitui/complementa os exports síncronos. Fluxo com **polling**:
    `{ id, type, status: "PENDING" }`.
    - `REQUESTS_EXCEL` → `filters: { startDate, endDate, status }`
    - `APPROVED_PDF` → `filters: { ids: string[] }`
+   - `SERVICE_ORDERS_PDF` → `filters: { ids: string[] }` — **obrigatório** (1 a 500 ids de
+     OS). Sem `ids`, ou com algo que não seja UUID, a API responde **400** na hora (não
+     cria o relatório). É o PDF assíncrono das OS selecionadas na lista.
 2. **Consultar:** `GET /reports/:id` →
    `{ id, type, status, filename, error, createdAt, updatedAt, downloadUrl? }`. Faça
    polling (ex.: a cada 2–3s) enquanto `status ∈ {PENDING, PROCESSING}`.
@@ -714,13 +717,66 @@ consuma `GET /workflows/:id` e ordene os estados por `order`.
 | Método | Rota                                                        | Body                     | Descrição                            |
 | ------ | ----------------------------------------------------------- | ------------------------ | ------------------------------------ |
 | POST   | `/service-orders`                                           | `CreateServiceOrder`     | abre OS                              |
-| GET    | `/service-orders?serviceId=&stateId=&assignedToId=&page=&limit=` | —                    | lista paginada                       |
+| GET    | `/service-orders?serviceId=&stateId=&assignedToId=&startDate=&endDate=&page=&limit=` | — | lista paginada com filtros no servidor (ver 8.0) |
+| GET    | `/service-orders/export/pdf?ids=a,b,c`                      | —                        | PDF das OS selecionadas (arquivo)    |
+| GET    | `/service-orders/today/pdf?ids=&serviceId=&stateId=&assignedToId=` | —                 | PDF das OS abertas hoje (arquivo)    |
 | GET    | `/service-orders/map?categories=`                           | —                        | OS geocodificadas para o mapa        |
 | GET    | `/service-orders/:id`                                       | —                        | detalhe (estado atual + timeline)    |
 | PATCH  | `/service-orders/:id/assign`                                | `{ assignedToId }`       | atribui a um **operador**            |
 | PATCH  | `/service-orders/:id/asset`                                 | `{ assetId }`            | atribui/troca o **ativo**            |
 | DELETE | `/service-orders/:id/asset`                                 | —                        | libera o ativo                       |
 | PATCH  | `/service-orders/:id/transition`                            | `{ toStateId, note? }`   | muda de estado (validado pelo workflow)|
+
+### 8.0 Listagem com filtros e PDF das OS
+
+`GET /service-orders` filtra e pagina **no servidor** (não filtre no navegador). Todos
+os parâmetros são opcionais:
+
+| Parâmetro      | Valor                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------ |
+| `serviceId`    | UUID do serviço                                                                            |
+| `stateId`      | UUID do estado atual da OS                                                                 |
+| `assignedToId` | UUID do operador, ou o literal **`null`** para só as OS **sem operador**                    |
+| `startDate`    | `YYYY-MM-DD` (ou ISO) — filtra `createdAt >= início do dia`                                 |
+| `endDate`      | `YYYY-MM-DD` (ou ISO) — **inclusivo**: `createdAt <= 23:59:59.999` desse dia                |
+| `page`         | padrão `1`                                                                                 |
+| `limit`        | padrão `20`, **máximo `200`** (acima disso → 400). Use `10` para a tabela paginada.         |
+
+- Data sem hora vale no **horário de Brasília** (UTC−3): `endDate=2026-12-06` inclui uma
+  OS aberta às 22h do dia 6, mesmo que isso já seja dia 7 em UTC.
+- Parâmetro vazio (`?stateId=`) é ignorado. Valor inválido (`assignedToId=abc`,
+  `startDate=ontem`, `limit=500`) devolve **400** com `message: string[]`.
+- Resposta inalterada: `{ data, totalCount }`. `totalCount` ignora a página, então
+  `Math.ceil(totalCount / limit)` dá o número de páginas.
+- Mudou de filtro ou de página de filtros? Volte para `page=1` e limpe a seleção.
+
+**PDF (arquivo direto, como `/requests/export/pdf`):**
+
+| Rota | Quando usar |
+| ---- | ----------- |
+| `GET /service-orders/export/pdf?ids=a,b,c` | as OS selecionadas. **400** sem `ids`, com id que não é UUID ou com mais de 500. |
+| `GET /service-orders/today/pdf` | "Pedidos do dia": OS **abertas hoje** (`createdAt` dentro de hoje, horário de Brasília). |
+| `GET /service-orders/today/pdf?ids=a,b` | só a seleção **dentro** do dia (uma OS selecionada de outro dia fica de fora). |
+
+`today/pdf` também aceita `serviceId`, `stateId` e `assignedToId` (UUID ou `null`) para
+estreitar o PDF aos mesmos filtros da tela.
+
+- Resposta **200** `application/pdf` com `Content-Disposition: attachment`
+  (`ordens-de-servico.pdf` / `ordens-de-servico-do-dia.pdf`). Baixe com
+  `responseType: "blob"`.
+- Erros (400) voltam como **JSON** (`Content-Type: application/json`), não como PDF. Se a
+  requisição for `responseType: "blob"`, leia o erro com `await error.response.data.text()`
+  e `JSON.parse` antes de mostrar a mensagem.
+- Colunas: protocolo, abertura, endereço (normalizado, ou o digitado se ainda não
+  geocodificou), solicitante, contato, serviço, status, operador ("Sem operador") e
+  observação (`[URGENTE]`, finalidade e descrição). Cabeçalho com o nome da prefeitura
+  (`branding.displayName`, senão o nome cadastrado). Ordem: urgentes primeiro, depois as
+  mais antigas.
+- Escopo por tenant: ids de outra prefeitura simplesmente não aparecem. No máximo 2.000
+  linhas por PDF.
+- **Assíncrono:** para selecionar muitas OS sem segurar a requisição, use
+  `POST /reports` com `{ type: "SERVICE_ORDERS_PDF", filters: { ids } }` (seção 6) — mesmo
+  PDF, gerado em segundo plano e baixado pela tela de relatórios.
 
 **Body de abertura:**
 

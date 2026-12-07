@@ -1,11 +1,17 @@
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job } from 'bullmq';
 
+import {
+  fetchServiceOrderPdfRows,
+  getOrganizationName,
+  selectionWhere,
+} from 'src/modules/services/service-orders-pdf.query';
 import { PrismaService } from 'src/shared/database/prisma.service';
 import { RequestsRepository } from 'src/shared/database/repositories/requests.repositories';
 import { MetricsService } from 'src/shared/observability/metrics.service';
 import { buildRequestsExcel } from 'src/shared/reports/build-requests-excel';
 import { buildRequestsPdf } from 'src/shared/reports/build-requests-pdf';
+import { buildServiceOrdersPdf } from 'src/shared/reports/build-service-orders-pdf';
 import { StorageService } from 'src/shared/storage/storage.service';
 import { TenantContextService } from 'src/shared/tenant/tenant-context.service';
 import { ReportJobData } from './reports.queue';
@@ -63,6 +69,18 @@ export class ReportsProcessor extends WorkerHost {
         const rows = await this.fetchApproved(filters?.ids);
         buffer = await buildRequestsPdf(rows);
         filename = `relatorio-aprovados-${reportId}.pdf`;
+        contentType = 'application/pdf';
+      } else if (type === 'SERVICE_ORDERS_PDF') {
+        // Same query and layout as GET /service-orders/export/pdf.
+        const rows = await fetchServiceOrderPdfRows(
+          this.prisma,
+          selectionWhere(filters?.ids ?? []),
+        );
+        buffer = await buildServiceOrdersPdf(rows, {
+          organization: await getOrganizationName(this.prisma, tenantId),
+          subtitle: 'Relatório de Ordens de Serviço - Selecionadas',
+        });
+        filename = `ordens-de-servico-${reportId}.pdf`;
         contentType = 'application/pdf';
       } else {
         const rows = await this.fetchRequests(filters);

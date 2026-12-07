@@ -10,7 +10,7 @@ export class CreateReportDto {
   @ApiProperty({
     required: false,
     description:
-      'Filtros do relatório. REQUESTS_EXCEL: { startDate, endDate, status }. APPROVED_PDF: { ids: string[] }.',
+      'Filtros do relatório. REQUESTS_EXCEL: { startDate, endDate, status }. APPROVED_PDF: { ids: string[] }. SERVICE_ORDERS_PDF: { ids: string[] } (obrigatório, até 500).',
   })
   @IsObject()
   @IsOptional()

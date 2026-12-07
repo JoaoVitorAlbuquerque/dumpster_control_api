@@ -1,10 +1,12 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma, Report, ReportType } from '@prisma/client';
 
+import { MAX_PDF_IDS } from 'src/modules/services/service-orders-pdf.query';
 import { ReportsQueue } from 'src/queues/reports.queue';
 import { PrismaService } from 'src/shared/database/prisma.service';
 import { AppLogger } from 'src/shared/observability/app-logger.service';
@@ -28,6 +30,8 @@ export class ReportsService {
     userId?: string,
   ) {
     const tenantId = this.tenantContext.tenantId;
+
+    this.assertValidFilters(type, filters);
 
     const report = await this.prisma.client.report.create({
       data: {
@@ -148,6 +152,39 @@ export class ReportsService {
   }
 
   // ---- helpers ----
+
+  /**
+   * SERVICE_ORDERS_PDF is always a selection. Without `ids` the worker would render
+   * every order of the tenant, so a missing or malformed list is refused up front
+   * instead of becoming a job that fails (or succeeds with the wrong content).
+   */
+  private assertValidFilters(
+    type: ReportType,
+    filters: Record<string, any> | undefined,
+  ) {
+    if (type !== 'SERVICE_ORDERS_PDF') {
+      return;
+    }
+
+    const ids = filters?.ids;
+    const isUuid = (id: unknown) =>
+      typeof id === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        id,
+      );
+
+    if (!Array.isArray(ids) || ids.length === 0 || !ids.every(isUuid)) {
+      throw new BadRequestException(
+        'SERVICE_ORDERS_PDF requires filters.ids: a non-empty array of service order ids.',
+      );
+    }
+
+    if (ids.length > MAX_PDF_IDS) {
+      throw new BadRequestException(
+        `Selecione no máximo ${MAX_PDF_IDS} ordens de serviço por relatório.`,
+      );
+    }
+  }
 
   /**
    * Tenant-scoped by the Prisma extension: a report from another prefeitura simply

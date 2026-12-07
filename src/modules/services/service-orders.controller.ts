@@ -18,6 +18,10 @@ import { Response } from 'express';
 import { ActiveUserId } from 'src/shared/decorators/ActiveUserId';
 import { Roles } from 'src/shared/decorators/Roles';
 import { buildServiceOrdersAbuseExcel } from 'src/shared/reports/build-service-orders-abuse-excel';
+import {
+  ListServiceOrdersQueryDto,
+  TodayServiceOrdersPdfQueryDto,
+} from './dto/list-service-orders.dto';
 import { ServiceOrderAbuseQueryDto } from './dto/service-order-abuse.dto';
 import { ServiceOrderAnalyticsQueryDto } from './dto/service-order-analytics.dto';
 import {
@@ -33,6 +37,7 @@ import {
 import { ServiceOrderDivergencesService } from './service-order-divergences.service';
 import { ServiceOrdersAbuseService } from './service-orders-abuse.service';
 import { ServiceOrdersAnalyticsService } from './service-orders-analytics.service';
+import { parseIdList } from './service-orders-pdf.query';
 import { ServiceOrdersService } from './service-orders.service';
 
 @ApiTags('Service Orders')
@@ -53,21 +58,21 @@ export class ServiceOrdersController {
     return this.orders.create(dto, userId);
   }
 
-  @ApiOperation({ summary: 'Lista ordens de serviço (filtros + paginação).' })
+  @ApiOperation({
+    summary: 'Lista ordens de serviço (filtros + paginação).',
+    description:
+      'Filtros no servidor: serviço, estado, operador (`assignedToId=null` = sem operador) e período por `createdAt` (`startDate`/`endDate`, ambos inclusivos).',
+  })
   @Get()
-  findAll(
-    @Query('serviceId') serviceId?: string,
-    @Query('stateId') stateId?: string,
-    @Query('assignedToId') assignedToId?: string,
-    @Query('page') page = '1',
-    @Query('limit') limit = '20',
-  ) {
+  findAll(@Query() query: ListServiceOrdersQueryDto) {
     return this.orders.findAll({
-      serviceId,
-      stateId,
-      assignedToId,
-      page: parseInt(page, 10),
-      limit: parseInt(limit, 10),
+      serviceId: query.serviceId,
+      stateId: query.stateId,
+      assignedToId: query.assignedToId,
+      startDate: query.startDate,
+      endDate: query.endDate,
+      page: query.page ?? 1,
+      limit: query.limit ?? 20,
     });
   }
 
@@ -135,6 +140,51 @@ export class ServiceOrdersController {
       `attachment; filename=abuso-ordens-servico-${suffix}.xlsx`,
     );
     res.send(excel);
+  }
+
+  @ApiOperation({
+    summary: 'PDF das ordens de serviço selecionadas (`?ids=a,b,c`).',
+    description:
+      'Equivale a `GET /requests/export/pdf`. Responde 400 sem ids, com ids que não são UUID ou com mais de 500.',
+  })
+  // Declared before ':id' so "export" is not parsed as a UUID param.
+  @Get('export/pdf')
+  async exportSelectedPdf(@Query('ids') ids: string, @Res() res: Response) {
+    const pdf = await this.orders.buildSelectedPdf(parseIdList(ids));
+
+    // Set here, not with @Header: that would also stamp error responses (400) as PDF.
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename=ordens-de-servico.pdf',
+    );
+    res.send(pdf);
+  }
+
+  @ApiOperation({
+    summary: 'PDF das ordens de serviço abertas hoje ("Pedidos do dia").',
+    description:
+      'Equivale a `GET /requests/approved/pdf`. "Do dia" = `createdAt` dentro de hoje (horário de Brasília). `ids` restringe a uma seleção dentro do dia; `serviceId`, `stateId` e `assignedToId` (ou `null`) estreitam ainda mais.',
+  })
+  // Declared before ':id' so "today" is not parsed as a UUID param.
+  @Get('today/pdf')
+  async todayPdf(
+    @Query() query: TodayServiceOrdersPdfQueryDto,
+    @Res() res: Response,
+  ) {
+    const pdf = await this.orders.buildTodayPdf({
+      ids: query.ids ? parseIdList(query.ids) : undefined,
+      serviceId: query.serviceId,
+      stateId: query.stateId,
+      assignedToId: query.assignedToId,
+    });
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename=ordens-de-servico-do-dia.pdf',
+    );
+    res.send(pdf);
   }
 
   @ApiOperation({ summary: 'Detalha uma OS (estado atual + histórico).' })

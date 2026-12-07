@@ -184,6 +184,18 @@ and the pristine file is archived in the private bucket.
 - **Money is `Decimal` in the database.** Adding two Prisma `Decimal`s with `+`
   concatenates strings. Aggregate with `_sum` and cross into `number` at the boundary
   (`AssetCostsService` does this consistently).
+- **Date filters are days in Brasília time, not the server's.** `startOfDay`/`endOfDay`
+  (`shared/utils/day-bounds.ts`) read a bare `YYYY-MM-DD` as UTC−3, because the API runs
+  in UTC and an order opened at 22:00 local would otherwise fall into the next day and
+  vanish from "up to day N". `endDate` is inclusive. The service-order list
+  (`ListServiceOrdersQueryDto`), the "today" PDF and its worker all go through it.
+- **Service-order PDFs have one query.** `service-orders-pdf.query.ts` feeds both the
+  sync endpoints (`export/pdf`, `today/pdf`) and the `SERVICE_ORDERS_PDF` report worker,
+  so a PDF means the same rows either way. The async report *requires* `filters.ids`
+  (refused with 400 in `ReportsService`) — without it the worker would render the whole
+  table. "Do dia" means opened today (`createdAt`); `scheduledFor` on an order is unused.
+  On PDF routes set `Content-Type` inside the handler, not with `@Header`, which would
+  also label the 400 JSON as a PDF.
 - Storage (S3) is **fail-closed**: the app boots without credentials and
   `StorageService` throws only when actually used. Uploads use pre-signed PUT + a confirm
   call; the file never passes through the API.

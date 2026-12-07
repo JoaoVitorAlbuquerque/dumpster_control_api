@@ -53,6 +53,7 @@ enum GeocodeStatus {
 enum ReportType {
   REQUESTS_EXCEL
   APPROVED_PDF
+  SERVICE_ORDERS_PDF
 }
 
 enum ReportStatus {
